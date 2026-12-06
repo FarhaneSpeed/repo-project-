@@ -1,0 +1,235 @@
+.auth-container {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, var(--primary-blue, #1E3A8A) 0%, #0F172A 100%);
+  padding: 20px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.auth-card {
+  background: var(--bg, #FFFFFF);
+  padding: 40px;
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg, 0 20px 25px -5px rgba(0, 0, 0, 0.3));
+  width: 100%;
+  max-width: 450px;
+  transition: all 0.3s ease;
+}
+
+.wide-card {
+  max-width: 650px;
+}
+
+/* Animation fluide d'apparition */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(15px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.4s ease-out forwards;
+}
+
+.auth-header {
+  text-align: center;
+  margin-bottom: 30px;
+}
+
+.logo-badge {
+  width: 60px;
+  height: 60px;
+  background-color: var(--primary-blue, #1E3A8A);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto 15px auto;
+  box-shadow: 0 4px 10px rgba(30, 58, 138, 0.3);
+}
+
+.yellow-badge {
+  background-color: #F59E0B; /* Jaune tertiaire */
+}
+
+.auth-header h2 {
+  color: var(--text-h, #111827);
+  font-size: 24px;
+  margin-bottom: 5px;
+}
+
+.auth-header p {
+  color: var(--text, #64748B);
+  font-size: 14px;
+  margin: 0;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.grid-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 15px;
+}
+
+.full-width {
+  grid-column: span 2;
+}
+
+.full-width-btn {
+  grid-column: span 2;
+  margin-top: 10px;
+}
+
+.input-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.input-group label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-h, #111827);
+}
+
+.input-with-icon {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.field-icon {
+  position: absolute;
+  left: 12px;
+  color: #9CA3AF;
+  pointer-events: none;
+}
+
+.input-with-icon input, .select-control {
+  width: 100%;
+  padding: 12px 12px 12px 42px;
+  border: 1.5px solid var(--border, #E2E8F0);
+  border-radius: 8px;
+  font-size: 14px;
+  transition: all 0.3s ease;
+  background-color: var(--card-bg, #F8FAFC);
+  color: var(--text-h, #111827);
+  box-sizing: border-box;
+}
+
+.input-with-icon input:focus, .select-control:focus {
+  outline: none;
+  border-color: var(--primary-blue, #1E3A8A);
+  background-color: var(--bg, #FFFFFF);
+  box-shadow: 0 0 0 3px rgba(30, 58, 138, 0.15);
+}
+
+/* Bouton Principal (Bleu) */
+.btn-primary {
+  background-color: var(--primary-blue, #1E3A8A);
+  color: #FFFFFF;
+  border: none;
+  padding: 12px;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  width: 100%;
+}
+
+.btn-primary:hover {
+  background-color: #1E40AF;
+  transform: translateY(-1px);
+}
+
+/* Bouton Tertiaire (Jaune) */
+.btn-tertiary {
+  background-color: #F59E0B;
+  color: var(--primary-blue, #1E3A8A);
+  border: none;
+  padding: 12px;
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  width: 100%;
+}
+
+.btn-tertiary:hover {
+  background-color: #D97706;
+  transform: translateY(-1px);
+}
+
+.auth-footer {
+  text-align: center;
+  margin-top: 25px;
+  font-size: 14px;
+  color: var(--text, #64748B);
+}
+
+.link-yellow {
+  color: #F59E0B;
+  text-decoration: none;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.link-blue {
+  color: var(--primary-blue, #1E3A8A);
+  text-decoration: none;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.link-yellow:hover, .link-blue:hover {
+  text-decoration: underline;
+}
+
+.auth-error {
+  background-color: #FEE2E2;
+  color: #991B1B;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  margin-bottom: 20px;
+  text-align: center;
+  border: 1px solid #FCA5A5;
+}
+
+.auth-success {
+  background-color: #D1FAE5;
+  color: #065F46;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  margin-bottom: 20px;
+  text-align: center;
+  border: 1px solid #6EE7B7;
+}

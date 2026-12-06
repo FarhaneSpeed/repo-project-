@@ -1,0 +1,215 @@
+CAHIER DES CHARGES 
+Projet : Plateforme de localisation des locaux commerciaux municipaux 
+Thème : Conception et réalisation d'une plateforme Web de cartographie et de suivi 
+des locaux attribués par la Mairie. 
+ 
+1. Contexte et Objectifs du Projet 
+1.1 Contexte 
+La Mairie gère un parc de locaux commerciaux qu'elle attribue à des commerçants, 
+artisans ou associations. Actuellement, le suivi de ces attributions et la visibilité de 
+ces commerces manquent de centralisation et d'outils géographiques modernes. Ce 
+parc est réparti entre plusieurs arrondissements, chacun suivi par les agents 
+municipaux qui lui sont rattachés. 
+1.2 Objectifs 
+• Pour le grand public : Permettre aux citoyens et touristes de localiser 
+facilement les commerces de la commune. 
+• Pour les commerçants : Offrir une vitrine numérique pour valoriser leur 
+activité. 
+• Pour la Mairie : Disposer d'un outil d'administration (Back-Office) pour 
+cartographier, suivre les attributions, gérer l'état d'occupation et extraire des 
+statistiques. 
+ 
+2. Description Fonctionnelle (Besoins Utilisateurs) 
+La plateforme sera divisée en trois grands espaces : 
+     2.1 Espace Public (Portail Citoyen) 
+• Carte Interactive : Affichage de la commune avec des marqueurs (pins) 
+représentant les locaux commerciaux (intégration d'une API comme 
+OpenStreetMap ou Google Maps). 
+• Filtres de recherche : Recherche par secteur d'activité, statut (libre / 
+occupé), arrondissement, quartier ou par mot-clé. 
+• Fiche Commerce : Nom, description, horaires, galerie photos, lien vers les 
+réseaux sociaux et itinéraire de guidage. 
+• Signalement : Formulaire permettant aux citoyens de signaler un problème lié 
+à l'espace public entourant le local. 
+          2.2 Espace Commerçant (Attributaire) 
+• Connexion sécurisée : Compte unique créé par la mairie lors de l'attribution. 
+• Gestion du profil : Mise à jour des informations de la fiche publique (horaires, 
+contacts, photos). 
+• Messagerie municipale : Canal direct pour recevoir les notifications et 
+documents administratifs de la mairie. 
+    2.3 Espace Administration (Gestion Mairie) 
+• Tableau de bord (Dashboard) : Statistiques en temps réel (taux 
+d'occupation, loyers perçus/en attente, alertes de fin de bail). 
+• Gestion Cartographique (SIG de base) : Ajouter, modifier ou supprimer un 
+local sur la carte en y rattachant ses coordonnées GPS. 
+• Suivi des Attributions : Historique des locataires, dates de début et de fin de 
+bail, édition de contrats types. 
+• Système d'Alertes : Rappels automatiques par e-mail ou notifications 3 mois 
+avant la fin d'un bail commercial. 
+• Gestion par arrondissement : Chaque agent municipal accède uniquement 
+aux locaux, attributions et dossiers de l'arrondissement auquel il est rattaché ; 
+le Super-Admin dispose d'une vue d'ensemble de la commune. 
+ 
+      2.4 Module de Paiement en Ligne (Nouveau) 
+• Pour le Commerçant (Espace Attributaire) : 
+o Visualisation des factures : Accès à l'historique des avis d'échéance 
+(loyers, charges, taxes d'occupation). 
+o Paiement sécurisé : Interface de paiement par carte bancaire ou 
+prélèvement SEPA. 
+o Téléchargement des quittances : Génération automatique de la 
+quittance de loyer au format PDF dès la validation du paiement. 
+• Pour la Mairie (Espace Administration) : 
+o Suivi comptable : Tableau de suivi des paiements (Payé, En attente, 
+En retard). 
+o Relances automatiques : Envoi d'un e-mail de relance automatique 
+aux commerçants en cas de défaut de paiement après la date limite. 
+o Export de données : Exportation des flux financiers au format 
+CSV/Excel pour intégration dans le logiciel comptable de la Mairie. 
+ 
+3. Spécifications Techniques 
+Composant Technologie 
+Recommandée Justification / Impact sur le projet 
+Architecture Application Web 
+Responsive (SPA) 
+Accessible via mobile et PC sans installation 
+(HTML5/CSS3/JavaScript). Architecture client
+serveur découplée : une application monopage 
+React consomme une API RESTful exposée par 
+le serveur Node.js. 
+Frontend React.js (Single Page 
+Application) 
+Navigation fluide sans rechargement de page, 
+composants réutilisables pour les trois espaces 
+(public, commerçant, administration) et 
+intégration de la carte interactive. 
+Style & UI 
+Tailwind CSS + 
+composants 
+modulaires (Headless 
+UI / Shadcn UI) 
+Interfaces responsives et accessibles, 
+personnalisables aux couleurs et au logo officiels 
+de la Mairie (cf. 4.2). 
+Backend 
+Node.js avec 
+Express.js (API 
+RESTful) 
+Un seul langage (JavaScript) sur toute la chaîne. 
+L'API porte la logique métier, les alertes e-mail, 
+les relances de paiement et la génération des 
+PDF. 
+Base de données MySQL 
+Gestion relationnelle optimisée intégrant la table 
+des arrondissements, des entités, des rôles 
+géolocalisés, du parc de locaux et des dossiers 
+administratifs (cf. 3.1). Les coordonnées GPS 
+des locaux sont stockées en type spatial 
+(POINT) avec index spatial. 
+Authentification 
+JSON Web Tokens 
+(JWT) + Refresh 
+Tokens 
+Gestion des rôles et de l'ID de l'arrondissement 
+rattaché dans le payload, permettant un filtrage 
+strict des données par site (cf. 3.2). 
+Passerelle de 
+Paiement 
+Stripe, PayPlug ou 
+Trésor Public (PayFiP) 
+Note pour la Mairie : Si le projet concerne une 
+commune française ou assimilée, l'intégration de 
+PayFiP (la solution de la Direction générale des 
+Finances publiques) est souvent obligatoire. 
+Pour un projet international ou privé, Stripe ou 
+PayPlug offrent les API les plus simples à 
+intégrer. 
+Génération de 
+documents 
+Librairie PDF (ex: 
+Puppeteer ou PDFKit) 
+Indispensable pour générer les factures et les 
+quittances de loyer officielles de manière 
+dynamique. 
+3.1 Modèle de données (MySQL) 
+• arrondissements : référentiel des arrondissements de la commune ; chaque 
+agent, entité et local y est rattaché. 
+• entités : commerçants, artisans et associations attributaires, avec leurs 
+coordonnées et leur arrondissement de rattachement. 
+• rôles géolocalisés : association entre un utilisateur, son rôle (Super-Admin 
+Mairie, Agent municipal, Commerçant) et son arrondissement, qui détermine 
+son périmètre d'accès. 
+• parc de locaux : chaque local avec ses coordonnées GPS, son statut (libre / 
+occupé), son secteur d'activité, son arrondissement et son attributaire actuel. 
+• dossiers administratifs : attributions et baux (dates de début et de fin), 
+contrats, historique des locataires et documents échangés avec la Mairie, 
+rattachés au local concerné. 
+• Tables complémentaires : factures, paiements et quittances (module 2.4) 
+ainsi que les Refresh Tokens (cf. 3.2). 
+• Intégrité et performance : clés étrangères entre toutes les tables, index sur 
+l'identifiant d'arrondissement et sur les coordonnées GPS pour tenir l'objectif 
+de chargement de la carte (cf. 4.2). 
+3.2 Authentification et contrôle d'accès (JWT) 
+• Access Token : JWT signé par le serveur, de courte durée (ex. 15 minutes), 
+dont le payload contient l'identifiant de l'utilisateur, son rôle et l'ID de 
+l'arrondissement rattaché. 
+• Refresh Token : de durée plus longue (ex. 7 jours), conservé de manière 
+hachée en base et transmis via un cookie HttpOnly / Secure ; renouvelé à 
+chaque utilisation (rotation) et révoqué à la déconnexion. 
+• Filtrage par arrondissement : un middleware Express lit le rôle et 
+l'arrondissement du token vérifié et les applique systématiquement aux 
+requêtes SQL, sans jamais se fier à une valeur envoyée par le client. Un 
+Agent municipal ne voit et ne modifie que les données de son arrondissement 
+; le Super-Admin Mairie a une vue globale ; un Commerçant n'accède qu'à ses 
+propres locaux, factures et paiements. 
+• Contrôle des rôles : vérification du rôle sur chaque route de l'API ; les routes 
+protégées côté React améliorent l'ergonomie mais ne remplacent jamais le 
+contrôle côté serveur. 
+• Comptes : créés par la Mairie lors de l'attribution (cf. 2.2) ; mots de passe 
+stockés sous forme hachée (bcrypt ou Argon2). 
+3.3 API RESTful (Node.js / Express.js) 
+• Organisation : ressources REST (arrondissements, locaux, entités, dossiers, 
+factures, paiements, signalements), versionnées (ex. /api/v1), échanges au 
+format JSON et codes HTTP standards. 
+• Routes publiques et protégées : la carte, les fiches commerces et le 
+formulaire de signalement sont accessibles sans connexion et n'exposent que 
+les informations publiques ; toutes les autres routes exigent un JWT valide. 
+• Sécurité : validation des données entrantes, requêtes SQL paramétrées, 
+CORS restreint à l'origine de l'application, limitation du nombre de tentatives 
+de connexion et en-têtes HTTP de sécurité. 
+• Tâches planifiées : alertes de fin de bail (3 mois avant l'échéance) et 
+relances de paiement automatiques (ex. node-cron). 
+3.4 Interface utilisateur (React / Tailwind CSS) 
+• Organisation : SPA structurée en trois espaces (public, commerçant, 
+administration) avec routage côté client et routes protégées selon le rôle. 
+• Composants modulaires : bibliothèque de composants réutilisables 
+(Headless UI / Shadcn UI) : formulaires, tableaux de suivi, filtres, fiches 
+commerce, boîtes de dialogue. 
+• Charte graphique : thème Tailwind CSS configuré avec les couleurs et le 
+logo de la Mairie, conception mobile-first. 
+• Performance : chargement différé (code splitting) de la carte et de l'espace 
+administration. 
+ 
+4. Exigences Non-Fonctionnelles 
+    4.1 Sécurité & Confidentialité 
+• RGPD : Conformité stricte concernant le stockage des données personnelles 
+des commerçants. 
+• Protocoles : Chiffrement des données en transit (HTTPS / SSL) et au repos. 
+• Authentification : JWT de courte durée complétés par des Refresh Tokens 
+avec rotation et révocation ; mots de passe stockés sous forme hachée. 
+• Rôles : Gestion fine des droits d'accès (Super-Admin Mairie, Agent municipal, 
+Commerçant) avec cloisonnement strict des données par arrondissement (cf. 
+3.2). 
+  4.2 Performance & Accessibilité 
+• Performance : Temps de chargement de la carte inférieur à 2 secondes, 
+grâce aux index MySQL (arrondissement, coordonnées GPS), à la pagination 
+des API et au chargement différé des modules React. 
+• Responsive Design : Interface parfaitement adaptée aux smartphones, 
+tablettes et ordinateurs. 
+• Charte Graphique : Intégration du logo et des couleurs officielles de la Mairie. 
+    4.3 Sécurité Financière (Normes Bancaires) 
+• Conformité PCI-DSS : L'application web ne doit stocker aucune donnée 
+bancaire (numéros de carte, cryptogrammes) sur ses propres serveurs. Tout 
+doit transiter via les serveurs sécurisés du prestataire de paiement (Stripe, 
+PayFiP, etc.). 
+• Authentification Forte : Intégration obligatoire du protocole 3D Secure 
+(validation du paiement via l'application bancaire du commerçant). 

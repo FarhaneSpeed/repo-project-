@@ -1,0 +1,3 @@
+ALTER TABLE entites
+ADD COLUMN is_online TINYINT(1) NOT NULL DEFAULT 0 AFTER description,
+ADD COLUMN last_seen DATETIME NULL AFTER is_online;

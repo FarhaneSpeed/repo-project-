@@ -1,0 +1,112 @@
+@import "tailwindcss";
+@import 'leaflet/dist/leaflet.css';
+
+:root {
+  /* Couleurs principales : Vert, Bleu, Blanc, Noir & Gris pro */
+  --text: #374151;         /* Gris foncé neutre pour le texte */
+  --text-h: #111827;       /* Noir profond pour les titres */
+  --bg: #ffffff;           /* Blanc pur */
+  --card-bg: #f9fafb;      /* Fond de carte légèrement grisé */
+  --border: #e5e7eb;       /* Bordure propre et discrète */
+  
+  --primary: #0f8a79;      /* Vert institutionnel / médical (votre couleur de référence) */
+  --primary-hover: #0d7365;
+  --primary-bg: rgba(15, 138, 121, 0.1);
+  
+  --secondary: #2563eb;    /* Bleu professionnel pour liens/actions */
+  --secondary-bg: rgba(37, 99, 235, 0.1);
+
+  --shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03);
+  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -2px rgba(0, 0, 0, 0.04);
+
+  --sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, Consolas, monospace;
+
+  font: 16px/150% var(--sans);
+  letter-spacing: -0.01em;
+  color-scheme: light dark;
+  color: var(--text);
+  background: var(--bg);
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #9ca3af;
+    --text-h: #f9fafb;
+    --bg: #0f1117;          /* Noir bleuté très élégant en mode sombre */
+    --card-bg: #1a1d24;
+    --border: #2d3139;
+    
+    --primary: #10b981;     /* Vert lumineux pour le mode sombre */
+    --primary-hover: #059669;
+    --primary-bg: rgba(16, 185, 129, 0.15);
+    
+    --secondary: #3b82f6;   /* Bleu lumineux */
+    --secondary-bg: rgba(59, 130, 246, 0.15);
+
+    --shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3);
+    --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.4);
+  }
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+#root {
+  width: 100%;
+  max-width: 100%; /* On passe de 1280px à 100% pour occuper tout l'écran */
+  margin: 0;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+/* Typographie professionnelle */
+h1, h2, h3, h4, h5, h6 {
+  font-family: var(--sans);
+  font-weight: 600;
+  color: var(--text-h);
+}
+
+h1 {
+  font-size: 2.25rem; /* 36px */
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  margin: 1.5rem 0;
+}
+
+h2 {
+  font-size: 1.5rem;  /* 24px */
+  line-height: 1.3;
+  margin: 0 0 0.75rem;
+}
+
+p {
+  margin: 0 0 1rem 0;
+}
+
+/* Classes utilitaires pour icônes de taille moyenne (standard propre) */
+.icon-md {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
+  flex-shrink: 0;
+}
+
+.icon-sm {
+  width: 16px;
+  height: 16px;
+}
+
+.icon-lg {
+  width: 24px;
+  height: 24px;
+}
