@@ -2,11 +2,13 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Store, LogOut, FileText, Bell, ChevronLeft, ChevronRight, Phone,
   Upload, CheckCircle, Edit3, Clock, Info, Images, Trash2, RefreshCw,
-  Building2, Calendar
+  Building2, Calendar, CreditCard
 } from 'lucide-react';
 import { apiFetch } from '../../services/api';
 import MerchantDocuments from '../../components/merchant/MerchantDocuments';
 import MunicipalInbox from '../../components/merchant/MunicipalInbox';
+import PaymentHistory from '../../components/merchant/PaymentHistory';
+import LocalDiscovery from '../../components/merchant/LocalDiscovery';
 
 const API_BASE = 'http://localhost:5000';
 
@@ -38,8 +40,40 @@ const escapeHtml = (value) =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
+const normalizeTimeInput = (value, fallback) => {
+  const match = String(value || '').trim().match(/^(\d{1,2})\s*[:h]\s*(\d{2})$/i);
+  if (!match) return fallback;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return fallback;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+};
+
+const parseBusinessHours = (value) => {
+  const defaults = {
+    jour_debut: 'Lundi',
+    jour_fin: 'Samedi',
+    heure_ouverture: '08:00',
+    heure_fermeture: '18:00'
+  };
+  if (!value) return defaults;
+
+  const parts = String(value).split(':');
+  if (parts.length < 2) return defaults;
+  const days = parts[0].split('-');
+  const hours = parts.slice(1).join(':').split('-');
+  return {
+    jour_debut: days[0]?.trim() || defaults.jour_debut,
+    jour_fin: days[1]?.trim() || defaults.jour_fin,
+    heure_ouverture: normalizeTimeInput(hours[0], defaults.heure_ouverture),
+    heure_fermeture: normalizeTimeInput(hours[1], defaults.heure_fermeture)
+  };
+};
+
 export default function CommercantDashboard({ user: initialUser, onLogout }) {
-  const [activeTab, setActiveTab] = useState('fiche');
+  const [activeTab, setActiveTab] = useState(() => (
+    new URLSearchParams(window.location.search).has('paiement') ? 'paiements' : 'fiche'
+  ));
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
   const [documentsReturnToInbox, setDocumentsReturnToInbox] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -50,7 +84,14 @@ export default function CommercantDashboard({ user: initialUser, onLogout }) {
   const [bailActif, setBailActif] = useState(null);
   const [demandeLocal, setDemandeLocal] = useState(null);
   const [locauxPourDemande, setLocauxPourDemande] = useState([]);
-  const [demandeForm, setDemandeForm] = useState({ local_id: '', activite: '', motivation: '' });
+  const [activitesLocal, setActivitesLocal] = useState([]);
+  const [demandeForm, setDemandeForm] = useState({
+    local_id: '',
+    categorie_activite: '',
+    activite: '',
+    motivation: ''
+  });
+  const [complementReply, setComplementReply] = useState('');
   const [envoiDemande, setEnvoiDemande] = useState(false);
   const [erreurDemande, setErreurDemande] = useState('');
   const [messageDemande, setMessageDemande] = useState('');
@@ -165,34 +206,12 @@ export default function CommercantDashboard({ user: initialUser, onLogout }) {
         setBailActif(data.bailActif || null);
         setDemandeLocal(data.demandeLocal || null);
 
-        let jDebut = 'Lundi';
-        let jFin = 'Samedi';
-        let heureOuvDefaut = '08:00';
-        let heureFermDefaut = '18:00';
-
-        if (data.profil.horaires) {
-          const parts = data.profil.horaires.split(':');
-          if (parts.length >= 2) {
-            const joursPart = parts[0].trim().split('-');
-            if (joursPart.length >= 2) {
-              jDebut = joursPart[0].trim();
-              jFin = joursPart[1].trim();
-            }
-            const heures = parts[1].split('-');
-            if (heures.length >= 2) {
-              heureOuvDefaut = heures[0].trim();
-              heureFermDefaut = heures[1].trim();
-            }
-          }
-        }
+        const businessHours = parseBusinessHours(data.profil.horaires);
 
         setFicheForm({
           nom_commercial: data.profil.nom_commercial || '',
           telephone_public: data.profil.telephone || '',
-          jour_debut: jDebut,
-          jour_fin: jFin,
-          heure_ouverture: heureOuvDefaut,
-          heure_fermeture: heureFermDefaut,
+          ...businessHours,
           description: data.profil.description || ''
         });
 
@@ -245,7 +264,10 @@ export default function CommercantDashboard({ user: initialUser, onLogout }) {
         const response = await apiFetch(`${API_BASE}/api/v1/commercant/demandes-locaux/locaux-disponibles`);
         const data = await response.json();
         if (!response.ok) throw new Error(data.message || 'Impossible de charger les locaux disponibles.');
-        if (active) setLocauxPourDemande(data.data || []);
+        if (active) {
+          setLocauxPourDemande(data.data || []);
+          setActivitesLocal(data.activites || []);
+        }
       } catch (error) {
         if (active) setErreurDemande(error.message || 'Erreur au chargement des locaux disponibles.');
       }
@@ -270,12 +292,36 @@ export default function CommercantDashboard({ user: initialUser, onLogout }) {
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.message || 'Votre demande n’a pas pu être envoyée.');
       setMessageDemande(data.message);
-      setDemandeForm({ local_id: '', activite: '', motivation: '' });
+      setDemandeForm({ local_id: '', categorie_activite: '', activite: '', motivation: '' });
       await fetchDashboardData();
     } catch (error) {
       setErreurDemande(error.message || 'Erreur lors de l’envoi de la demande.');
     } finally {
       setEnvoiDemande(false);
+    }
+  };
+
+  const handleComplementReply = async (event) => {
+    event.preventDefault();
+    setErreurDemande('');
+    setMessageDemande('');
+    const form = event.currentTarget;
+    const body = new FormData();
+    body.append('message', complementReply);
+    Array.from(form.querySelector('input[type="file"]')?.files || []).forEach((file) => body.append('files', file));
+    try {
+      const response = await apiFetch(`${API_BASE}/api/v1/commercant/demandes-locaux/${demandeLocal.id}/complement`, {
+        method: 'POST',
+        body
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.message || 'Votre complément n’a pas pu être envoyé.');
+      setMessageDemande(data.message);
+      setComplementReply('');
+      form.reset();
+      await fetchDashboardData();
+    } catch (error) {
+      setErreurDemande(error.message || 'Erreur lors de l’envoi du complément.');
     }
   };
 
@@ -906,6 +952,17 @@ export default function CommercantDashboard({ user: initialUser, onLogout }) {
 
             <button
               type="button"
+              onClick={() => setActiveTab('paiements')}
+              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-semibold text-sm transition overflow-hidden ${
+                activeTab === 'paiements' ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/20' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+              }`}
+            >
+              <CreditCard className="w-5 h-5 flex-shrink-0" />
+              {isSidebarOpen && <span className="truncate">Mes paiements</span>}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('messagerie')}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-semibold text-sm transition overflow-hidden ${
                 activeTab === 'messagerie' ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/20' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
@@ -1328,13 +1385,39 @@ export default function CommercantDashboard({ user: initialUser, onLogout }) {
                       : 'border-amber-500/30 bg-amber-500/10'
                 }`}>
                   <p className="font-semibold text-white">
-                    Demande du {formatDateFr(demandeLocal.created_at)} — {demandeLocal.statut.replace('_', ' ')}
+                    {demandeLocal.reference || `DL-${String(demandeLocal.id).padStart(6, '0')}`} · Demande du {formatDateFr(demandeLocal.created_at)} — {demandeLocal.statut.replace('_', ' ')}
                   </p>
                   <p className="mt-1 text-sm text-slate-300">Local souhaité : {demandeLocal.local_nom || `#${demandeLocal.local_id}`}</p>
-                  {demandeLocal.statut === 'EN_ATTENTE' && <p className="mt-2 text-sm text-amber-200">Votre demande est en attente d’examen par le Super-Admin.</p>}
+                  {demandeLocal.categorie_activite && (
+                    <p className="mt-1 text-sm text-slate-300">
+                      Activité : {activitesLocal.find((activity) => activity.value === demandeLocal.categorie_activite)?.label || demandeLocal.categorie_activite}
+                      {demandeLocal.activite ? ` — ${demandeLocal.activite}` : ''}
+                    </p>
+                  )}
+                  {demandeLocal.statut === 'EN_ATTENTE' && <p className="mt-2 text-sm text-amber-200">Votre demande est en attente d’examen par la mairie. Le choix du local ne vaut pas attribution; aucun rendez-vous n’est prévu à cette étape.</p>}
                   {demandeLocal.statut === 'APPROUVEE' && !demandeLocal.bail_id && <p className="mt-2 text-sm text-emerald-200">Demande approuvée. Le Super-Admin peut maintenant préparer votre contrat de bail.</p>}
                   {demandeLocal.statut === 'APPROUVEE' && demandeLocal.bail_id && <p className="mt-2 text-sm text-emerald-200">Cette demande a déjà donné lieu à un bail.</p>}
                   {demandeLocal.statut === 'REFUSEE' && demandeLocal.motif_decision && <p className="mt-2 whitespace-pre-wrap text-sm text-red-200">Motif : {demandeLocal.motif_decision}</p>}
+                  {demandeLocal.complement_requested_at && (
+                    <div className="mt-4 rounded-lg border border-amber-500/30 bg-slate-950/60 p-4">
+                      <p className="text-sm font-semibold text-amber-200">Complément demandé par la mairie</p>
+                      <p className="mt-1 whitespace-pre-wrap text-sm text-slate-300">{demandeLocal.complement_request_note}</p>
+                      {(!demandeLocal.complement_submitted_at ||
+                        new Date(demandeLocal.complement_submitted_at) < new Date(demandeLocal.complement_requested_at)) ? (
+                        <form onSubmit={handleComplementReply} className="mt-3 space-y-3">
+                          <label className="block space-y-1 text-sm text-slate-300">
+                            Votre réponse
+                            <textarea value={complementReply} onChange={(event) => setComplementReply(event.target.value)} maxLength={3000} rows={3} className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3" placeholder="Répondez à la demande de complément" />
+                          </label>
+                          <label className="block space-y-1 text-sm text-slate-300">
+                            Pièces justificatives (facultatif)
+                            <input type="file" name="files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.odt,.ods,.txt,.png,.jpg,.jpeg" className="block w-full text-xs" />
+                          </label>
+                          <button type="submit" className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-slate-950">Envoyer le complément</button>
+                        </form>
+                      ) : <p className="mt-2 text-xs text-emerald-300">Votre complément a été transmis.</p>}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1343,20 +1426,21 @@ export default function CommercantDashboard({ user: initialUser, onLogout }) {
 
               {!bailActif && (!demandeLocal || demandeLocal.statut === 'REFUSEE' || Boolean(demandeLocal.bail_id)) && (
                 <form onSubmit={handleDemandeLocalSubmit} className="space-y-4 border-t border-slate-800 pt-5">
+                  <LocalDiscovery
+                    locals={locauxPourDemande}
+                    activities={activitesLocal}
+                    activityCategory={demandeForm.categorie_activite}
+                    onActivityChange={(categorie_activite) => setDemandeForm((current) => ({
+                      ...current,
+                      categorie_activite,
+                      local_id: ''
+                    }))}
+                    selectedLocalId={demandeForm.local_id}
+                    onSelectLocal={(local_id) => setDemandeForm((current) => ({ ...current, local_id }))}
+                  />
+                  {locauxPourDemande.length === 0 && <p className="text-xs text-slate-500">Aucun local n’est actuellement disponible.</p>}
                   <label className="block space-y-1.5 text-sm text-slate-300">
-                    Local souhaité
-                    <select required value={demandeForm.local_id} onChange={(event) => setDemandeForm({ ...demandeForm, local_id: event.target.value })} className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-white">
-                      <option value="">Sélectionnez un local disponible</option>
-                      {locauxPourDemande.map((local) => (
-                        <option key={local.id} value={local.id}>
-                          {local.nom} — {local.arrondissement_nom || `Arr. ${local.arrondissement_id}`} {local.loyer ? `· ${local.loyer} FCFA/mois` : ''}
-                        </option>
-                      ))}
-                    </select>
-                    {locauxPourDemande.length === 0 && <span className="block text-xs text-slate-500">Aucun local n’est actuellement disponible.</span>}
-                  </label>
-                  <label className="block space-y-1.5 text-sm text-slate-300">
-                    Activité commerciale envisagée
+                    Précisez votre projet d’activité
                     <input required maxLength={150} value={demandeForm.activite} onChange={(event) => setDemandeForm({ ...demandeForm, activite: event.target.value })} className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-white" placeholder="Ex. vente de produits alimentaires" />
                   </label>
                   <label className="block space-y-1.5 text-sm text-slate-300">
@@ -1364,8 +1448,8 @@ export default function CommercantDashboard({ user: initialUser, onLogout }) {
                     <textarea required maxLength={3000} rows={5} value={demandeForm.motivation} onChange={(event) => setDemandeForm({ ...demandeForm, motivation: event.target.value })} className="w-full resize-y rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-white" placeholder="Présentez votre activité et expliquez votre besoin d’un local municipal." />
                   </label>
                   <div className="flex justify-end">
-                    <button type="submit" disabled={envoiDemande || locauxPourDemande.length === 0} className="rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50">
-                      {envoiDemande ? 'Envoi en cours…' : 'Envoyer la demande au Super-Admin'}
+                    <button type="submit" disabled={envoiDemande || !demandeForm.local_id || !demandeForm.categorie_activite} className="rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50">
+                      {envoiDemande ? 'Envoi en cours…' : 'Envoyer ma demande à la mairie'}
                     </button>
                   </div>
                 </form>
@@ -1385,6 +1469,8 @@ export default function CommercantDashboard({ user: initialUser, onLogout }) {
             } : undefined}
           />
         )}
+
+        {activeTab === 'paiements' && <PaymentHistory />}
 
         {activeTab === 'messagerie' && (
           <MunicipalInbox

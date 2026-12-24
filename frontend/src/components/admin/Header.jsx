@@ -56,10 +56,10 @@ export default function Header({ user, selectedArrondissement, setSelectedArrond
           )}
         </button>}
 
-        {!isMunicipalAgent && <button
+        <button
           type="button"
           onClick={onProfileClick}
-          aria-label="Modifier mon profil Super-Admin"
+          aria-label="Consulter et modifier mon profil"
           title="Modifier mon profil"
           className="flex items-center gap-3 rounded-xl border-l border-slate-800 pl-4 text-left transition hover:bg-slate-800/60 focus:outline-none focus:ring-2 focus:ring-amber-500"
         >
@@ -75,10 +75,10 @@ export default function Header({ user, selectedArrondissement, setSelectedArrond
             />
           </div>
           <div>
-            <p className="text-sm font-semibold text-white">{[user?.prenom, user?.nom].filter(Boolean).join(' ') || 'Super Admin'}</p>
-            <p className="text-xs text-amber-400">{user?.role || 'SUPER_ADMIN'} · Mon profil</p>
+            <p className="text-sm font-semibold text-white">{[user?.prenom, user?.nom].filter(Boolean).join(' ') || 'Mon compte'}</p>
+            <p className="text-xs text-amber-400">{user?.role || 'Utilisateur'} · Mon profil</p>
           </div>
-        </button>}
+        </button>
       </div>
     </header>
   );

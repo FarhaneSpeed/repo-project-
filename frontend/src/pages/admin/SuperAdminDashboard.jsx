@@ -5,9 +5,10 @@ import KpiCards from '../../components/admin/KpiCards';
 import MapManagement from '../../components/admin/MapManagement';
 import BauxManagement from '../../components/admin/BauxManagement';
 import UsersManagement from '../../components/admin/UsersManagement';
-import UserPresence from '../../components/admin/UserPresence';
 import MunicipalMessaging from '../../components/admin/MunicipalMessaging';
 import SuperAdminProfile from '../../components/admin/SuperAdminProfile';
+import AgentWorkspace from '../../components/admin/AgentWorkspace';
+import PaymentsManagement from '../../components/admin/PaymentsManagement';
 import { AlertTriangle, FileText, CheckCircle, ArrowUpRight, GripVertical } from 'lucide-react';
 import { apiFetch } from '../../services/api';
 
@@ -17,7 +18,7 @@ const DEFAULT_SIDEBAR_WIDTH = 260;
 
 export default function SuperAdminDashboard({ user, onLogout, onUserUpdated }) {
   const isMunicipalAgent = String(user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
-  const [activeTab, setActiveTab] = useState(isMunicipalAgent ? 'map' : 'dashboard');
+  const [activeTab, setActiveTab] = useState(isMunicipalAgent ? 'agent' : 'dashboard');
   const [selectedArrondissement, setSelectedArrondissement] = useState(
     isMunicipalAgent ? String(user?.arrondissement_id || '') : 'ALL'
   );
@@ -306,15 +307,10 @@ export default function SuperAdminDashboard({ user, onLogout, onUserUpdated }) {
 
           {/* Affichage de la Carte SIG & Locaux */}
           {(activeTab === 'map' || activeTab === 'SIG' || activeTab === 'carte') && (
-            <>
-              {!isMunicipalAgent && activeTab === 'map' && (
-                <UserPresence selectedArrondissement={selectedArrondissement} />
-              )}
-              <MapManagement
-                selectedArrondissement={selectedArrondissement}
-                user={user}
-              />
-            </>
+            <MapManagement
+              selectedArrondissement={selectedArrondissement}
+              user={user}
+            />
           )}
 
           {/* Affichage du Suivi des Baux & Attributions */}
@@ -322,9 +318,24 @@ export default function SuperAdminDashboard({ user, onLogout, onUserUpdated }) {
             <BauxManagement user={user} />
           )}
 
+          {activeTab === 'paiements' && !isMunicipalAgent && (
+            <PaymentsManagement selectedArrondissement={selectedArrondissement} />
+          )}
+
+          {activeTab === 'agent' && isMunicipalAgent && (
+            <AgentWorkspace user={user} />
+          )}
+
+          {activeTab === 'agent_review' && !isMunicipalAgent && (
+            <AgentWorkspace user={user} />
+          )}
+
           {/* Affichage de la Gestion des Utilisateurs */}
           {!isMunicipalAgent && (activeTab === 'users' || activeTab === 'utilisateurs') && (
-            <UsersManagement user={user} />
+            <UsersManagement
+              user={user}
+              selectedArrondissement={selectedArrondissement}
+            />
           )}
 
           {!isMunicipalAgent && activeTab === 'messagerie' && (
@@ -336,6 +347,9 @@ export default function SuperAdminDashboard({ user, onLogout, onUserUpdated }) {
             activeTab !== 'SIG' &&
             activeTab !== 'carte' &&
             activeTab !== 'baux' &&
+            activeTab !== 'paiements' &&
+            activeTab !== 'agent' &&
+            activeTab !== 'agent_review' &&
             activeTab !== 'users' &&
             activeTab !== 'messagerie' &&
             activeTab !== 'utilisateurs' && (
@@ -349,10 +363,10 @@ export default function SuperAdminDashboard({ user, onLogout, onUserUpdated }) {
           )}
         </main>
       </div>
-      {isProfileOpen && !isMunicipalAgent && (
+      {isProfileOpen && (
         <SuperAdminProfile
           onClose={() => setIsProfileOpen(false)}
-          onUpdated={onUserUpdated}
+          onUpdated={(updatedUser) => onUserUpdated?.({ ...user, ...updatedUser })}
         />
       )}
     </div>

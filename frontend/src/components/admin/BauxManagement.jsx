@@ -135,7 +135,7 @@ export default function BauxManagement({ user }) {
 
   const [showBailModal, setShowBailModal] = useState(false);
   const [editingDatesBail, setEditingDatesBail] = useState(null);
-  const [datesForm, setDatesForm] = useState({ date_debut: '', date_fin: '', loyer_mensuel: '' });
+  const [datesForm, setDatesForm] = useState({ date_debut: '', date_fin: '' });
 
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [templateForm, setTemplateForm] = useState({
@@ -151,6 +151,9 @@ export default function BauxManagement({ user }) {
 
   const userRole = user?.role || user?.type_entite;
   const isSuperAdmin = userRole === 'SUPER_ADMIN' || user?.email === 'superadmin@mairie.ga';
+  const isMunicipalAgent = String(userRole || '').toUpperCase() === 'AGENT_MUNICIPAL';
+  const canManageDraft = isSuperAdmin || isMunicipalAgent;
+  const canCreateBail = canManageDraft;
 
   const today = new Date().toISOString().split('T')[0];
   const [bailForm, setBailForm] = useState({
@@ -162,20 +165,34 @@ export default function BauxManagement({ user }) {
 
   const fetchAllData = useCallback(async () => {
     try {
+      const usersRequest = isSuperAdmin
+        ? apiFetch('http://localhost:5000/api/v1/utilisateurs', { headers: JSON_HEADERS })
+        : Promise.resolve(null);
       const [rBaux, rUsers, rLocaux, rContrats, rDemandes] = await Promise.all([
         apiFetch('http://localhost:5000/api/v1/baux', { headers: JSON_HEADERS }),
-        apiFetch('http://localhost:5000/api/v1/utilisateurs', { headers: JSON_HEADERS }),
+        usersRequest,
         apiFetch('http://localhost:5000/api/v1/locaux', { headers: JSON_HEADERS }),
         apiFetch('http://localhost:5000/api/v1/baux/contrats-types', { headers: JSON_HEADERS }).catch(() => null),
         apiFetch('http://localhost:5000/api/v1/commercant/demandes-locaux', { headers: JSON_HEADERS }).catch(() => null)
       ]);
-      const [dBaux, dUsers, dLocaux] = await Promise.all([rBaux.json(), rUsers.json(), rLocaux.json()]);
+      const [dBaux, dLocaux] = await Promise.all([rBaux.json(), rLocaux.json()]);
+      const dUsers = rUsers?.ok ? await rUsers.json() : null;
 
       if (dBaux.success) setBaux(dBaux.data || dBaux.baux || []);
       if (rDemandes?.ok) {
         const dDemandes = await rDemandes.json();
         if (dDemandes.success) {
-          setDemandesLocaux(dDemandes.data || []);
+          const demandes = dDemandes.data || [];
+          setDemandesLocaux(demandes);
+          if (!isSuperAdmin) {
+            setCommercants(demandes.map((demande) => ({
+              id: demande.commercant_id,
+              nom: demande.commercant_nom,
+              prenom: demande.commercant_prenom,
+              email: demande.commercant_email,
+              type_entite: 'COMMERCANT'
+            })));
+          }
           setErreurDemandes('');
         } else {
           setErreurDemandes(dDemandes.message || 'Impossible de charger les demandes de local.');
@@ -183,7 +200,7 @@ export default function BauxManagement({ user }) {
       } else {
         setErreurDemandes('Impossible de charger les demandes de local. Vérifiez la migration et l’accès administrateur.');
       }
-      const uList = dUsers.data || dUsers;
+      const uList = dUsers?.data || dUsers;
       if (Array.isArray(uList)) setCommercants(uList.filter((u) => (u.role || u.type_entite) === 'COMMERCANT'));
 
       const lList = dLocaux.data || dLocaux;
@@ -212,7 +229,7 @@ export default function BauxManagement({ user }) {
     } catch (e) {
       console.error('Erreur chargement baux :', e);
     }
-  }, [templateForm.id]);
+  }, [isSuperAdmin, templateForm.id]);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => fetchAllData(), 0);
@@ -233,6 +250,11 @@ export default function BauxManagement({ user }) {
 
   const handleCreateBail = async (e) => {
     e.preventDefault();
+    const rent = Number(bailForm.loyer_mensuel);
+    if (bailForm.loyer_mensuel === '' || !Number.isFinite(rent) || rent < 0) {
+      alert('❌ Le loyer mensuel doit être défini sur la fiche du local avant la création du bail.');
+      return;
+    }
     const commercantPrecedent = baux.some((bail) =>
       Number(bail.commercant_id) === Number(bailForm.commercant_id) &&
       bail.statut === 'RESILIE'
@@ -250,7 +272,11 @@ export default function BauxManagement({ user }) {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({
-        ...bailForm,
+        demande_local_id: bailForm.demande_local_id,
+        commercant_id: bailForm.commercant_id,
+        local_id: bailForm.local_id,
+        date_debut: bailForm.date_debut,
+        date_fin: bailForm.date_fin,
         contrat_titre: templateForm.titre || 'Bail Commercial Municipal',
         contrat_contenu: templateForm.contenu_template || DEFAULT_BAIL_TEMPLATE
       })
@@ -582,18 +608,19 @@ export default function BauxManagement({ user }) {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h3 className="font-bold text-white">{name}</h3>
+                    <p className="text-xs text-slate-400">{demande.reference}</p>
                     <p className="text-xs text-slate-400">{demande.commercant_email}{demande.commercant_enseigne ? ` · ${demande.commercant_enseigne}` : ''}</p>
                   </div>
                   <span className={`rounded-full border px-3 py-1 text-[11px] font-bold ${statusClass}`}>{demande.statut.replace('_', ' ')}</span>
                 </div>
                 <div className="grid gap-3 text-sm md:grid-cols-2">
                   <p className="text-slate-300"><span className="text-slate-500">Local demandé :</span> {demande.local_nom} · {demande.arrondissement_nom || `Arr. ${demande.arrondissement_id}`}</p>
-                  <p className="text-slate-300"><span className="text-slate-500">Activité :</span> {demande.activite}</p>
+                  <p className="text-slate-300"><span className="text-slate-500">Activité :</span> {demande.categorie_activite_label ? `${demande.categorie_activite_label} — ` : ''}{demande.activite}</p>
                 </div>
                 <p className="whitespace-pre-wrap rounded-xl bg-slate-950/60 p-4 text-sm text-slate-300">{demande.motivation}</p>
                 {demande.motif_decision && <p className="text-sm text-red-300">Motif du refus : {demande.motif_decision}</p>}
                 {demande.bail_id && <p className="text-xs text-emerald-300">Un bail a été créé à partir de cette demande.</p>}
-                {demande.statut === 'APPROUVEE' && !demande.bail_id && isSuperAdmin && (
+                {demande.statut === 'APPROUVEE' && !demande.bail_id && canCreateBail && (
                   <div className="flex justify-end border-t border-slate-800 pt-3">
                     <button
                       type="button"
@@ -667,7 +694,7 @@ export default function BauxManagement({ user }) {
                     <th className="p-4">Début</th>
                     <th className="p-4">Fin de bail</th>
                     <th className="p-4">Statut</th>
-                    {isSuperAdmin && <th className="p-4 text-right">Actions</th>}
+                    {canManageDraft && <th className="p-4 text-right">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800 text-sm">
@@ -706,23 +733,23 @@ export default function BauxManagement({ user }) {
                             </p>
                           )}
                         </td>
-                        {isSuperAdmin && (
+                        {canManageDraft && (
                           <td className="p-4 text-right space-x-2 whitespace-nowrap">
-                            <button type="button" disabled={Boolean(b.signature_admin || b.signature_commercant)} onClick={() => { setEditingDatesBail(b); setDatesForm({ date_debut: toDateInput(b.date_debut), date_fin: toDateInput(b.date_fin), loyer_mensuel: b.loyer_mensuel ?? '' }); }}
+                            <button type="button" disabled={Boolean(b.signature_admin || b.signature_commercant)} onClick={() => { setEditingDatesBail(b); setDatesForm({ date_debut: toDateInput(b.date_debut), date_fin: toDateInput(b.date_fin) }); }}
                               title={b.signature_admin || b.signature_commercant ? 'Les éléments du contrat signé ne peuvent pas être modifiés.' : 'Modifier les dates du bail'}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold">
                               <Edit3 className="w-3.5 h-3.5" /> Dates
                             </button>
-                            <button type="button" onClick={() => setContractPreviewBail(b)}
+                            {isSuperAdmin && <button type="button" onClick={() => setContractPreviewBail(b)}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-semibold">
                               <FileSignature className="w-3.5 h-3.5" /> {b.signature_admin ? 'Contrat signé' : 'Signer le contrat'}
-                            </button>
-                            {b.statut === 'ACTIF' && (
+                            </button>}
+                            {isSuperAdmin && b.statut === 'ACTIF' && (
                               <button type="button" onClick={() => requestTermination(b)} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold">
                                 <XCircle className="w-3.5 h-3.5" /> Résilier
                               </button>
                             )}
-                            {b.statut === 'EN_ATTENTE' && !b.signature_admin && !b.signature_commercant && (
+                            {canManageDraft && b.statut === 'EN_ATTENTE' && !b.signature_admin && !b.signature_commercant && (
                               <button type="button" onClick={() => handleDeleteBail(b.id, b.reference_bail)} aria-label="Supprimer le brouillon de bail" title="Supprimer le brouillon non signé" className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-400 border border-red-500/30 text-xs font-semibold">
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -732,7 +759,7 @@ export default function BauxManagement({ user }) {
                       </tr>
                     );
                   }) : (
-                    <tr><td colSpan={isSuperAdmin ? 8 : 7} className="p-10 text-center text-slate-400">
+                    <tr><td colSpan={canManageDraft ? 8 : 7} className="p-10 text-center text-slate-400">
                       <FileCheck2 className="w-10 h-10 mx-auto mb-2 text-slate-600" />
                       <p className="text-sm font-medium">Aucun contrat de bail enregistré pour le moment.</p>
                     </td></tr>
@@ -901,7 +928,8 @@ export default function BauxManagement({ user }) {
               </div>
               <div>
                 <label htmlFor="bail-loy" className="block text-xs text-slate-400 uppercase mb-1">Loyer Mensuel</label>
-                <input id="bail-loy" type="text" required value={bailForm.loyer_mensuel} onChange={(e) => setBailForm({ ...bailForm, loyer_mensuel: e.target.value })} className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-white" />
+                <input id="bail-loy" type="text" required readOnly value={bailForm.loyer_mensuel} aria-describedby="bail-loy-help" className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-400 cursor-not-allowed" />
+                <p id="bail-loy-help" className="text-xs text-slate-500 mt-1">Montant fixé selon le loyer enregistré pour ce local.</p>
               </div>
               <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">
                 <button type="button" onClick={() => setShowBailModal(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-sm">Annuler</button>
@@ -942,10 +970,6 @@ export default function BauxManagement({ user }) {
                   <label htmlFor="ed-fin" className="block text-xs text-slate-400 uppercase mb-1">Date de fin</label>
                   <input id="ed-fin" type="date" value={datesForm.date_fin} onChange={(e) => setDatesForm({ ...datesForm, date_fin: e.target.value })} className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white" />
                 </div>
-              </div>
-              <div>
-                <label htmlFor="ed-loy" className="block text-xs text-slate-400 uppercase mb-1">Loyer Mensuel</label>
-                <input id="ed-loy" type="text" value={datesForm.loyer_mensuel} onChange={(e) => setDatesForm({ ...datesForm, loyer_mensuel: e.target.value })} className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white" />
               </div>
               <div className="flex justify-end gap-3 pt-3 border-t border-slate-800">
                 <button type="button" onClick={() => setEditingDatesBail(null)} className="px-4 py-2 rounded-xl bg-slate-800 text-sm">Fermer</button>

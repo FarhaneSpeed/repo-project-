@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { recordAgentAction } = require('../utils/agentAudit');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const fs = require('fs');
@@ -73,17 +74,23 @@ exports.register = async (req, res) => {
 exports.getProfile = async (req, res) => {
     try {
         const [rows] = await db.query(
-            `SELECT id, nom, prenom, email, telephone, adresse, profile_photo_url
-             FROM entites
-             WHERE id = ?`,
+            `SELECT e.id, e.nom, e.prenom, e.email, e.telephone, e.adresse,
+                    e.profile_photo_url,
+                    COALESCE(r.role, e.type_entite) AS role,
+                    COALESCE(r.arrondissement_id, e.arrondissement_id) AS arrondissement_id,
+                    a.nom AS arrondissement_nom
+             FROM entites e
+             LEFT JOIN roles_geolocalises r ON r.utilisateur_id = e.id
+             LEFT JOIN arrondissements a ON a.id = COALESCE(r.arrondissement_id, e.arrondissement_id)
+             WHERE e.id = ?`,
             [req.user.id]
         );
         if (rows.length === 0) {
-            return res.status(404).json({ success: false, message: 'Profil Super-Admin introuvable.' });
+            return res.status(404).json({ success: false, message: 'Profil introuvable.' });
         }
         res.status(200).json({ success: true, data: rows[0] });
     } catch (error) {
-        console.error('Erreur chargement profil Super-Admin :', error.message);
+        console.error('Erreur chargement profil :', error.message);
         res.status(500).json({ success: false, message: 'Erreur lors du chargement du profil.' });
     }
 };
@@ -123,13 +130,13 @@ exports.updateProfile = async (req, res) => {
         }
 
         const [currentRows] = await db.query(
-            `SELECT profile_photo_url FROM entites
+            `SELECT nom, prenom, email, telephone, adresse, profile_photo_url FROM entites
              WHERE id = ?`,
             [req.user.id]
         );
         if (currentRows.length === 0) {
             removeProfilePhoto(uploadedPhotoPath);
-            return res.status(404).json({ success: false, message: 'Profil Super-Admin introuvable.' });
+            return res.status(404).json({ success: false, message: 'Profil introuvable.' });
         }
 
         let photoUrl = currentRows[0].profile_photo_url;
@@ -139,12 +146,29 @@ exports.updateProfile = async (req, res) => {
             photoUrl = null;
         }
 
-        await db.query(
-            `UPDATE entites
-             SET nom = ?, prenom = ?, email = ?, telephone = ?, adresse = ?, profile_photo_url = ?
-             WHERE id = ?`,
-            [nom, prenom, email, telephone || null, adresse || null, photoUrl, req.user.id]
-        );
+        const connection = await db.getConnection();
+        try {
+            await connection.beginTransaction();
+            await connection.query(
+                `UPDATE entites
+                 SET nom = ?, prenom = ?, email = ?, telephone = ?, adresse = ?, profile_photo_url = ?
+                 WHERE id = ?`,
+                [nom, prenom, email, telephone || null, adresse || null, photoUrl, req.user.id]
+            );
+            await recordAgentAction(connection, req, {
+                action: 'PROFIL_AGENT_MODIFIE',
+                entityType: 'ENTITE',
+                entityId: req.user.id,
+                before: currentRows[0],
+                after: { nom, prenom, email, telephone: telephone || null, adresse: adresse || null, profile_photo_url: photoUrl }
+            });
+            await connection.commit();
+        } catch (error) {
+            await connection.rollback();
+            throw error;
+        } finally {
+            connection.release();
+        }
         profileUpdated = true;
 
         if ((uploadedPhotoPath || removePhoto) && currentRows[0].profile_photo_url) {
@@ -152,19 +176,25 @@ exports.updateProfile = async (req, res) => {
         }
 
         const [updatedRows] = await db.query(
-            `SELECT id, nom, prenom, email, telephone, adresse, profile_photo_url
-             FROM entites
-             WHERE id = ?`,
+            `SELECT e.id, e.nom, e.prenom, e.email, e.telephone, e.adresse,
+                    e.profile_photo_url,
+                    COALESCE(r.role, e.type_entite) AS role,
+                    COALESCE(r.arrondissement_id, e.arrondissement_id) AS arrondissement_id,
+                    a.nom AS arrondissement_nom
+             FROM entites e
+             LEFT JOIN roles_geolocalises r ON r.utilisateur_id = e.id
+             LEFT JOIN arrondissements a ON a.id = COALESCE(r.arrondissement_id, e.arrondissement_id)
+             WHERE e.id = ?`,
             [req.user.id]
         );
         res.status(200).json({
             success: true,
             message: 'Profil mis à jour avec succès.',
-            data: { ...updatedRows[0], role: req.user.role || 'SUPER_ADMIN' }
+            data: updatedRows[0]
         });
     } catch (error) {
         if (uploadedPhotoPath && !profileUpdated) removeProfilePhoto(uploadedPhotoPath);
-        console.error('Erreur mise à jour profil Super-Admin :', error.message);
+        console.error('Erreur mise à jour profil :', error.message);
         if (error.code === 'ER_DUP_ENTRY') {
             return res.status(409).json({ success: false, message: 'Cette adresse e-mail est déjà utilisée.' });
         }

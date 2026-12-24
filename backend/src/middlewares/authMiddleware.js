@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
+const { checkRoleAndGeo } = require('./accessControl');
 
 // 1. Middleware de vérification du Token JWT
 exports.verifyToken = (req, res, next) => {
@@ -55,42 +56,4 @@ exports.verifyToken = (req, res, next) => {
     });
 };
 
-// 2. Middleware de contrôle des rôles et de la géolocalisation
-exports.checkRoleAndGeo = (allowedRoles) => {
-    return (req, res, next) => {
-        try {
-            if (!req.user || !req.user.role) {
-                return res.status(403).json({ success: false, message: 'Rôle utilisateur introuvable dans le jeton.' });
-            }
-
-            const userRole = req.user.role.toUpperCase();
-            const normalizedAllowedRoles = allowedRoles.map(r => r.toUpperCase());
-
-            if (!normalizedAllowedRoles.includes(userRole)) {
-                return res.status(403).json({ 
-                    success: false, 
-                    message: `Accès interdit pour le rôle : ${userRole}` 
-                });
-            }
-
-            if (userRole === 'SUPER_ADMIN') {
-                return next();
-            }
-
-            if (userRole === 'AGENT_MUNICIPAL') {
-                const targetArrondissementId = req.params.arrondissementId || req.body.arrondissement_id || req.query.arrondissementId;
-                if (targetArrondissementId && parseInt(targetArrondissementId) !== parseInt(req.user.arrondissement_id)) {
-                    return res.status(403).json({ 
-                        success: false, 
-                        message: 'Accès refusé. Ressource hors de votre arrondissement.' 
-                    });
-                }
-            }
-
-            next();
-        } catch (error) {
-            console.error('Erreur middleware rôles :', error.message);
-            res.status(500).json({ success: false, message: 'Erreur serveur interne.' });
-        }
-    };
-};
+exports.checkRoleAndGeo = checkRoleAndGeo;

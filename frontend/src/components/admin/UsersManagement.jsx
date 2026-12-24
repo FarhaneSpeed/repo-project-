@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { UserPlus, Users, Mail, Phone, MapPin, Trash2, X, ArchiveRestore, Pencil } from 'lucide-react';
 import { apiFetch } from '../../services/api';
+import UserPresence from './UserPresence';
 
 const isMerchantUser = (targetUser) =>
   String(targetUser.role || '').toUpperCase() === 'COMMERCANT' ||
@@ -9,7 +10,7 @@ const isMerchantUser = (targetUser) =>
 const isMunicipalAgent = (targetUser) =>
   String(targetUser.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
 
-export default function UsersManagement({ user }) {
+export default function UsersManagement({ user, selectedArrondissement }) {
   const [utilisateurs, setUtilisateurs] = useState([]);
   const [showCommercantModal, setShowCommercantModal] = useState(false);
   const [showAgentModal, setShowAgentModal] = useState(false);
@@ -359,6 +360,8 @@ export default function UsersManagement({ user }) {
           </button>
         </div>
       </div>
+
+      <UserPresence selectedArrondissement={selectedArrondissement} />
 
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Comptes utilisateurs">
         <button

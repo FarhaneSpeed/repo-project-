@@ -1,4 +1,16 @@
 const db = require('../config/db');
+const {
+    transitionDemandStatus,
+    transitionLeaseStatus,
+    assertNoOpenApplication
+} = require('../services/transitions');
+const {
+    ACTIVITY_CATEGORIES,
+    getActivityCategoryLabel,
+    getCompatibleActivityCategories,
+    isActivityExplicitlyAuthorized,
+    parseConfiguredActivityCategories
+} = require('../services/localSuitability');
 const fs = require('fs');
 const path = require('path');
 
@@ -75,8 +87,9 @@ exports.getDashboardData = async (req, res) => {
         );
 
         const [demandesLocaux] = await db.query(
-            `SELECT d.id, d.local_id, d.activite, d.motivation, d.statut,
-                    d.motif_decision, d.created_at, l.nom AS local_nom,
+            `SELECT d.id, d.local_id, d.activite, d.categorie_activite, d.motivation, d.statut,
+                    d.motif_decision, d.complement_requested_at, d.complement_request_note,
+                    d.complement_submitted_at, d.created_at, l.nom AS local_nom,
                     l.arrondissement_id, a.nom AS arrondissement_nom,
                     b.id AS bail_id
              FROM demandes_locaux d
@@ -88,6 +101,9 @@ exports.getDashboardData = async (req, res) => {
              LIMIT 1`,
             [userId]
         );
+        if (demandesLocaux[0]) {
+            demandesLocaux[0].reference = `DL-${String(demandesLocaux[0].id).padStart(6, '0')}`;
+        }
 
         const bail = bauxActifs[0] || null;
         if (bail) {
@@ -114,7 +130,9 @@ exports.getDashboardData = async (req, res) => {
 exports.getAvailableLocauxForDemand = async (req, res) => {
     try {
         const [rows] = await db.query(
-            `SELECT l.id, l.nom, l.type_local, l.adresse, l.loyer,
+            `SELECT l.id, l.nom, l.type_local, l.adresse, l.description, l.photos_json,
+                    l.activites_autorisees_json,
+                    l.loyer, l.longueur, l.largeur, l.superficie, l.capacite, l.lat, l.lng,
                     l.arrondissement_id, a.nom AS arrondissement_nom
              FROM locaux_municipaux l
              LEFT JOIN arrondissements a ON l.arrondissement_id = a.id
@@ -126,7 +144,24 @@ exports.getAvailableLocauxForDemand = async (req, res) => {
                )
              ORDER BY l.arrondissement_id, l.nom`
         );
-        return res.status(200).json({ success: true, data: rows });
+        const data = rows.map((local) => {
+            const {
+                photos_json,
+                activites_autorisees_json,
+                ...details
+            } = local;
+            const configuredActivities = parseConfiguredActivityCategories(activites_autorisees_json);
+            return {
+                ...details,
+                photos: parseExistingPhotos(photos_json),
+                activites_compatibles: getCompatibleActivityCategories(
+                    local.type_local,
+                    configuredActivities
+                ),
+                activites_autorisees_configurees: configuredActivities !== null
+            };
+        });
+        return res.status(200).json({ success: true, data, activites: ACTIVITY_CATEGORIES });
     } catch (error) {
         console.error('Erreur récupération des locaux disponibles pour demande :', error.message);
         return res.status(500).json({ success: false, message: 'Erreur lors du chargement des locaux disponibles.' });
@@ -135,15 +170,17 @@ exports.getAvailableLocauxForDemand = async (req, res) => {
 
 exports.createDemandeLocal = async (req, res) => {
     const localId = Number(req.body.local_id);
+    const categorieActivite = String(req.body.categorie_activite || '').trim().toUpperCase();
     const activite = String(req.body.activite || '').trim();
     const motivation = String(req.body.motivation || '').trim();
 
     if (!Number.isInteger(localId) || localId < 1 ||
+        !getActivityCategoryLabel(categorieActivite) ||
         !activite || activite.length > 150 ||
         !motivation || motivation.length > 3000) {
         return res.status(400).json({
             success: false,
-            message: 'Sélectionnez un local et renseignez votre activité (150 caractères maximum) ainsi que votre motivation (3 000 caractères maximum).'
+            message: 'Sélectionnez un local, une catégorie d’activité et renseignez votre activité (150 caractères maximum) ainsi que votre motivation (3 000 caractères maximum).'
         });
     }
 
@@ -166,9 +203,6 @@ exports.createDemandeLocal = async (req, res) => {
              LIMIT 1`,
             [req.user.id]
         );
-        if (existingBaux.length) {
-            return res.status(409).json({ success: false, message: 'Vous avez déjà un local en cours d’attribution ou attribué.' });
-        }
 
         const [existingDemandes] = await connection.query(
             `SELECT d.id FROM demandes_locaux d
@@ -178,17 +212,39 @@ exports.createDemandeLocal = async (req, res) => {
              LIMIT 1`,
             [req.user.id]
         );
-        if (existingDemandes.length) {
-            return res.status(409).json({ success: false, message: 'Une demande est déjà en attente ou approuvée pour votre compte.' });
+        try {
+            assertNoOpenApplication(existingBaux.length, existingDemandes.length);
+        } catch (error) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: error.message });
         }
 
         const [locaux] = await connection.query(
-            `SELECT id FROM locaux_municipaux
+            `SELECT id, type_local, activites_autorisees_json FROM locaux_municipaux
              WHERE id = ? AND statut = 'DISPONIBLE' FOR UPDATE`,
             [localId]
         );
         if (!locaux.length) {
+            await connection.rollback();
             return res.status(409).json({ success: false, message: 'Ce local n’est plus disponible. Choisissez un autre local.' });
+        }
+        if (parseConfiguredActivityCategories(locaux[0].activites_autorisees_json) === null) {
+            await connection.rollback();
+            return res.status(409).json({
+                success: false,
+                message: 'La mairie doit confirmer les activités autorisées pour ce local avant le dépôt d’une demande.'
+            });
+        }
+        if (!isActivityExplicitlyAuthorized(
+            locaux[0].type_local,
+            categorieActivite,
+            locaux[0].activites_autorisees_json
+        )) {
+            await connection.rollback();
+            return res.status(400).json({
+                success: false,
+                message: 'Cette activité ne correspond pas au type du local sélectionné. Choisissez un local adapté à votre projet.'
+            });
         }
 
         const [demandeApprouvee] = await connection.query(
@@ -204,15 +260,17 @@ exports.createDemandeLocal = async (req, res) => {
         }
 
         const [result] = await connection.query(
-            `INSERT INTO demandes_locaux (commercant_id, local_id, activite, motivation)
-             VALUES (?, ?, ?, ?)`,
-            [req.user.id, localId, activite, motivation]
+            `INSERT INTO demandes_locaux
+                (commercant_id, local_id, categorie_activite, activite, motivation)
+             VALUES (?, ?, ?, ?, ?)`,
+            [req.user.id, localId, categorieActivite, activite, motivation]
         );
         await connection.commit();
+        const reference = `DL-${String(result.insertId).padStart(6, '0')}`;
         return res.status(201).json({
             success: true,
-            message: 'Votre demande a été envoyée au Super-Admin pour examen.',
-            data: { id: result.insertId, statut: 'EN_ATTENTE' }
+            message: `Votre demande ${reference} a été envoyée à la mairie pour examen. Le choix du local ne vaut pas attribution.`,
+            data: { id: result.insertId, reference, statut: 'EN_ATTENTE' }
         });
     } catch (error) {
         if (connection) await connection.rollback();
@@ -227,7 +285,7 @@ exports.getDemandesLocaux = async (req, res) => {
     try {
         const isAgent = String(req.user.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
         const [rows] = await db.query(
-            `SELECT d.id, d.commercant_id, d.local_id, d.activite, d.motivation,
+            `SELECT d.id, d.commercant_id, d.local_id, d.activite, d.categorie_activite, d.motivation,
                     d.statut, d.motif_decision, d.created_at, d.decided_at,
                     e.nom AS commercant_nom, e.prenom AS commercant_prenom,
                     e.email AS commercant_email, e.nom_commercial AS commercant_enseigne,
@@ -244,6 +302,10 @@ exports.getDemandesLocaux = async (req, res) => {
                        d.created_at DESC`,
              isAgent ? [req.user.arrondissement_id] : []
         );
+        rows.forEach((demande) => {
+            demande.reference = `DL-${String(demande.id).padStart(6, '0')}`;
+            demande.categorie_activite_label = getActivityCategoryLabel(demande.categorie_activite);
+        });
         return res.status(200).json({ success: true, data: rows });
     } catch (error) {
         console.error('Erreur récupération des demandes de local :', error.message);
@@ -303,12 +365,10 @@ exports.decideDemandeLocal = async (req, res) => {
             }
         }
 
-        await connection.query(
-            `UPDATE demandes_locaux
-             SET statut = ?, motif_decision = ?, decided_by = ?, decided_at = NOW()
-             WHERE id = ?`,
-            [statut, statut === 'REFUSEE' ? motif : null, req.user.id, req.params.id]
-        );
+        await transitionDemandStatus(connection, req.params.id, statut, {
+            motif: statut === 'REFUSEE' ? motif : null,
+            decidedBy: req.user.id
+        });
         await connection.commit();
         return res.status(200).json({
             success: true,
@@ -317,6 +377,9 @@ exports.decideDemandeLocal = async (req, res) => {
     } catch (error) {
         if (connection) await connection.rollback();
         console.error('Erreur décision demande de local :', error.message);
+        if (/local ne peut plus être approuvé|Transition interdite/.test(error.message)) {
+            return res.status(409).json({ success: false, message: error.message });
+        }
         return res.status(500).json({ success: false, message: 'Erreur lors du traitement de la demande.' });
     } finally {
         if (connection) connection.release();
@@ -491,15 +554,12 @@ exports.enregistrerSignatureBail = async (req, res) => {
             return res.status(409).json({ success: false, message: 'Votre signature est déjà enregistrée sur ce contrat.' });
         }
 
-        const adminSigned = isSuperAdmin || Boolean(bail.signature_admin);
-        const merchantSigned = isMerchant || Boolean(bail.signature_commercant);
-        const nextStatus = adminSigned && merchantSigned ? 'ACTIF' : 'EN_ATTENTE';
         if (isSuperAdmin) {
             await connection.query(
                 `UPDATE baux
-                 SET signature_admin = ?, signe_admin_le = NOW(), signature_admin_par = ?, statut = ?
+                 SET signature_admin = ?, signe_admin_le = NOW(), signature_admin_par = ?
                  WHERE id = ?`,
-                [signature, userId, nextStatus, bailId]
+                [signature, userId, bailId]
             );
             const [messageResult] = await connection.query(
                 `INSERT INTO municipal_messages
@@ -519,17 +579,19 @@ exports.enregistrerSignatureBail = async (req, res) => {
         } else {
             await connection.query(
                 `UPDATE baux
-                 SET signature_commercant = ?, signe_commercant_le = NOW(), statut = ?
+                 SET signature_commercant = ?, signe_commercant_le = NOW()
                  WHERE id = ?`,
-                [signature, nextStatus, bailId]
+                [signature, bailId]
             );
         }
 
-        if (nextStatus === 'ACTIF') {
-            await connection.query(
-                'UPDATE locaux_municipaux SET statut = ? WHERE id = ?',
-                ['OCCUPE', bail.local_id]
-            );
+        const [signatureState] = await connection.query(
+            'SELECT signature_admin, signature_commercant FROM baux WHERE id = ?',
+            [bailId]
+        );
+        const bothSigned = Boolean(signatureState[0]?.signature_admin && signatureState[0]?.signature_commercant);
+        if (bothSigned) {
+            await transitionLeaseStatus(connection, bailId, 'ACTIF');
         }
         const [updatedRows] = await connection.query('SELECT * FROM baux WHERE id = ?', [bailId]);
         await connection.commit();
@@ -537,7 +599,7 @@ exports.enregistrerSignatureBail = async (req, res) => {
 
         res.status(200).json({
             success: true,
-            message: nextStatus === 'ACTIF'
+            message: bothSigned
                 ? 'Les deux signatures sont enregistrées. Le bail est désormais actif et le local officiellement attribué.'
                 : 'Signature enregistrée. Le contrat a été transmis au commerçant via la Messagerie Mairie.',
             bail: updatedRows[0]

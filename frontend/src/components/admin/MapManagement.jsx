@@ -4,6 +4,23 @@ import L from 'leaflet';
 import { MapPin, Building2, Plus, Trash2, Edit3, Filter, X, Ruler, Maximize2 } from 'lucide-react';
 import { apiFetch } from '../../services/api';
 
+const ACTIVITY_OPTIONS = [
+  { value: 'COMMERCE_DETAIL', label: 'Commerce de détail' },
+  { value: 'ALIMENTATION_RESTAURATION', label: 'Alimentation et restauration' },
+  { value: 'SERVICES_BUREAU', label: 'Services et activités de bureau' },
+  { value: 'ARTISANAT', label: 'Artisanat et petite production' },
+  { value: 'STOCKAGE_GROS', label: 'Stockage et commerce de gros' }
+];
+
+const DEFAULT_ACTIVITIES_BY_TYPE = {
+  COMMERCE: ['COMMERCE_DETAIL', 'ALIMENTATION_RESTAURATION', 'SERVICES_BUREAU', 'ARTISANAT'],
+  BUREAU: ['SERVICES_BUREAU'],
+  MAGASIN: ['COMMERCE_DETAIL', 'ALIMENTATION_RESTAURATION', 'ARTISANAT', 'STOCKAGE_GROS'],
+  MARCHE: ['COMMERCE_DETAIL', 'ALIMENTATION_RESTAURATION', 'ARTISANAT']
+};
+
+const defaultActivitiesForType = (type) => DEFAULT_ACTIVITIES_BY_TYPE[type] || [];
+
 // Correction des icônes par défaut de Leaflet sous React
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -140,6 +157,8 @@ export default function MapManagement({ selectedArrondissement, user }) {
     longueur: '',
     largeur: '',
     superficie: '',
+    activites_autorisees: [],
+    activites_autorisees_configurees: false,
     lat: 0.4150,
     lng: 9.4400
   });
@@ -189,6 +208,8 @@ export default function MapManagement({ selectedArrondissement, user }) {
       longueur: '',
       largeur: '',
       superficie: '',
+      activites_autorisees: [],
+      activites_autorisees_configurees: false,
       lat: 0.4150,
       lng: 9.4400
     });
@@ -206,6 +227,9 @@ export default function MapManagement({ selectedArrondissement, user }) {
       longueur: l,
       largeur: w,
       superficie: formatSuperficie(l, w, local.superficie),
+      activites_autorisees: Array.isArray(local.activites_autorisees)
+        ? local.activites_autorisees
+        : defaultActivitiesForType(local.type_local || 'COMMERCE'),
       lat: local.lat ?? 0.4150,
       lng: local.lng ?? 9.4400
     });
@@ -509,7 +533,12 @@ export default function MapManagement({ selectedArrondissement, user }) {
                     id="local-type"
                     name="type_local"
                     value={formData.type_local}
-                    onChange={(e) => setFormData({ ...formData, type_local: e.target.value })}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      type_local: e.target.value,
+                      activites_autorisees: formData.activites_autorisees.filter((activity) =>
+                        defaultActivitiesForType(e.target.value).includes(activity))
+                    })}
                     className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white outline-none focus:border-amber-500"
                   >
                     <option value="COMMERCE">Commerce</option>
@@ -538,6 +567,44 @@ export default function MapManagement({ selectedArrondissement, user }) {
                   </select>
                 </div>
               </div>
+
+              <fieldset className="space-y-3 rounded-xl border border-slate-700 bg-slate-800/50 p-4">
+                <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-amber-400">
+                  Activités autorisées pour ce local
+                </legend>
+                <p className="text-xs text-slate-400">
+                  Cochez uniquement les usages confirmés par la mairie. Le type du local fixe les activités possibles; cette liste peut en restreindre davantage l’usage.
+                </p>
+                {editingLocal && !formData.activites_autorisees_configurees && (
+                  <p className="rounded-lg bg-amber-500/10 p-3 text-xs text-amber-200">
+                    Les choix précochés sont une suggestion basée sur le type de ce local. Vérifiez-les avant d’enregistrer pour déclarer ses usages autorisés.
+                  </p>
+                )}
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {ACTIVITY_OPTIONS.map((activity) => (
+                    <label key={activity.value} className="flex items-center gap-2 text-sm text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={formData.activites_autorisees.includes(activity.value)}
+                        disabled={!defaultActivitiesForType(formData.type_local).includes(activity.value)}
+                        onChange={(event) => setFormData((current) => ({
+                          ...current,
+                          activites_autorisees: event.target.checked
+                            ? [...current.activites_autorisees, activity.value]
+                            : current.activites_autorisees.filter((value) => value !== activity.value)
+                        }))}
+                        className="h-4 w-4 accent-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
+                      />
+                      <span className={!defaultActivitiesForType(formData.type_local).includes(activity.value) ? 'text-slate-500' : ''}>
+                        {activity.label}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                {formData.activites_autorisees.length === 0 && (
+                  <p className="text-xs text-red-300">Autorisez au moins une activité pour rendre ce local accessible aux demandes.</p>
+                )}
+              </fieldset>
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
@@ -695,6 +762,7 @@ export default function MapManagement({ selectedArrondissement, user }) {
                 </button>
                 <button
                   type="submit"
+                  disabled={formData.activites_autorisees.length === 0}
                   className="px-5 py-2 rounded-xl text-sm font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-lg shadow-amber-500/20"
                 >
                   {editingLocal ? 'Mettre à jour' : 'Enregistrer'}

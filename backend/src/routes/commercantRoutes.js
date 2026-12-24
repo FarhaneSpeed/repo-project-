@@ -2,40 +2,63 @@ const express = require('express');
 const router = express.Router();
 const commercantController = require('../controllers/commercantController');
 const { verifyToken } = require('../middlewares/authMiddleware');
-const { checkRoleAndGeo } = require('../middlewares/roleMiddleware');
+const { authorize } = require('../middlewares/accessControl');
 const upload = require('../middlewares/upload');
 const messagerieController = require('../controllers/messagerieController');
+const agentController = require('../controllers/agentController');
+const messageUpload = require('../middlewares/messageUpload');
+
+const handleDemandUploads = (req, res, next) => {
+  messageUpload.array('files', 5)(req, res, (error) => {
+    if (error) return res.status(400).json({ success: false, message: error.message });
+    next();
+  });
+};
 
 // Route pour récupérer les données du tableau de bord commerçant (profil + bail actif)
 router.get(
   '/me',
   verifyToken,
-  checkRoleAndGeo(['COMMERCANT', 'SUPER_ADMIN']),
+  authorize('MERCHANT_DASHBOARD'),
   commercantController.getDashboardData
 );
 
 router.get(
   '/demandes-locaux/locaux-disponibles',
   verifyToken,
-  checkRoleAndGeo(['COMMERCANT']),
+  authorize('MERCHANT_LOCAL_READ'),
   commercantController.getAvailableLocauxForDemand
 );
 router.post(
   '/demandes-locaux',
   verifyToken,
-  checkRoleAndGeo(['COMMERCANT']),
+  authorize('DEMAND_CREATE'),
   commercantController.createDemandeLocal
+);
+router.post(
+  '/demandes-locaux/:id/complement',
+  verifyToken,
+  authorize('MERCHANT_COMPLEMENT_REPLY'),
+  handleDemandUploads,
+  agentController.replyToComplement
+);
+router.post(
+  '/demandes-locaux/:id/documents',
+  verifyToken,
+  authorize('MERCHANT_DEMAND_DOCUMENT_UPLOAD'),
+  handleDemandUploads,
+  agentController.addDemandDocuments
 );
 router.get(
   '/demandes-locaux',
   verifyToken,
-  checkRoleAndGeo(['SUPER_ADMIN', 'ADMIN', 'AGENT_MUNICIPAL']),
+  authorize('DEMAND_READ'),
   commercantController.getDemandesLocaux
 );
 router.put(
   '/demandes-locaux/:id/decision',
   verifyToken,
-  checkRoleAndGeo(['SUPER_ADMIN']),
+  authorize('DEMAND_DECIDE'),
   commercantController.decideDemandeLocal
 );
 
@@ -43,7 +66,7 @@ router.put(
 router.put(
   '/profil',
   verifyToken,
-  checkRoleAndGeo(['COMMERCANT', 'SUPER_ADMIN']),
+  authorize('MERCHANT_PROFILE_UPDATE'),
   upload.fields([
     { name: 'logo', maxCount: 1 },
     { name: 'photos' }
@@ -55,7 +78,7 @@ router.put(
 router.put(
   '/baux/:id/signature',
   verifyToken,
-  checkRoleAndGeo(['COMMERCANT', 'SUPER_ADMIN']),
+  authorize('LEASE_SIGNATURE'),
   commercantController.enregistrerSignatureBail
 );
 
@@ -63,7 +86,7 @@ router.put(
 router.put(
   '/messages/:id/lu',
   verifyToken,
-  checkRoleAndGeo(['COMMERCANT', 'SUPER_ADMIN']),
+  authorize('MERCHANT_MESSAGE_READ'),
   messagerieController.markMerchantMessageAsRead
 );
 
@@ -71,13 +94,13 @@ router.put(
 router.get(
   '/messages',
   verifyToken,
-  checkRoleAndGeo(['COMMERCANT', 'SUPER_ADMIN']),
+  authorize('MERCHANT_MESSAGES_READ'),
   messagerieController.getMerchantMessages
 );
 router.get(
   '/messages/unread-count',
   verifyToken,
-  checkRoleAndGeo(['COMMERCANT', 'SUPER_ADMIN']),
+  authorize('MERCHANT_MESSAGES_READ'),
   messagerieController.getMerchantUnreadCount
 );
 

@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { transitionLocalStatus } = require('../services/transitions');
 const bcrypt = require('bcrypt');
 const fs = require('fs');
 const path = require('path');
@@ -554,12 +555,13 @@ exports.archiveMerchant = async (req, res) => {
                     [draft.local_id]
                 );
                 if (otherOpenLeases.length === 0) {
-                    await connection.query(
-                        `UPDATE locaux_municipaux
-                         SET statut = 'DISPONIBLE'
-                         WHERE id = ? AND statut = 'OCCUPE'`,
+                    const [locals] = await connection.query(
+                        'SELECT statut FROM locaux_municipaux WHERE id = ? FOR UPDATE',
                         [draft.local_id]
                     );
+                    if (locals[0]?.statut === 'OCCUPE') {
+                        await transitionLocalStatus(connection, draft.local_id, 'DISPONIBLE');
+                    }
                 }
             }
         }

@@ -11,7 +11,10 @@ export default function SuperAdminProfile({ onClose, onUpdated }) {
     email: '',
     telephone: '',
     adresse: '',
-    profile_photo_url: ''
+    profile_photo_url: '',
+    role: '',
+    arrondissement_id: '',
+    arrondissement_nom: ''
   });
   const [photo, setPhoto] = useState(null);
   const [photoPreview, setPhotoPreview] = useState('');
@@ -72,11 +75,11 @@ export default function SuperAdminProfile({ onClose, onUpdated }) {
 
     try {
       const formData = new FormData();
-      formData.set('nom', profile.nom.trim());
-      formData.set('prenom', profile.prenom.trim());
-      formData.set('email', profile.email.trim());
-      formData.set('telephone', profile.telephone.trim());
-      formData.set('adresse', profile.adresse.trim());
+      formData.set('nom', String(profile.nom || '').trim());
+      formData.set('prenom', String(profile.prenom || '').trim());
+      formData.set('email', String(profile.email || '').trim());
+      formData.set('telephone', String(profile.telephone || '').trim());
+      formData.set('adresse', String(profile.adresse || '').trim());
       formData.set('remove_photo', String(removePhoto));
       if (photo) formData.set('photo', photo);
 
@@ -115,7 +118,7 @@ export default function SuperAdminProfile({ onClose, onUpdated }) {
       >
         <header className="mb-6 flex items-start justify-between gap-4">
           <div>
-            <h2 id="super-admin-profile-title" className="text-xl font-bold text-white">Mon profil Super-Admin</h2>
+            <h2 id="super-admin-profile-title" className="text-xl font-bold text-white">Mon profil</h2>
             <p className="mt-1 text-sm text-slate-400">Gérez vos coordonnées et votre photo de profil.</p>
           </div>
           <button type="button" onClick={onClose} disabled={saving} aria-label="Fermer" className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white">
@@ -181,8 +184,18 @@ export default function SuperAdminProfile({ onClose, onUpdated }) {
               </label>
               <div className="space-y-1.5 text-sm text-slate-300 sm:col-span-2">
                 Rôle
-                <p className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2.5 font-semibold text-amber-400">Super-Administrateur — rôle non modifiable</p>
+                <p className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2.5 font-semibold text-amber-400">
+                  {profile.role === 'AGENT_MUNICIPAL' ? 'Agent municipal' : profile.role || 'Rôle non renseigné'} — non modifiable
+                </p>
               </div>
+              {profile.role === 'AGENT_MUNICIPAL' && (
+                <div className="space-y-1.5 text-sm text-slate-300 sm:col-span-2">
+                  Arrondissement affecté
+                  <p className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2.5 font-semibold text-amber-400">
+                    {profile.arrondissement_nom || `Arrondissement n°${profile.arrondissement_id}`} — non modifiable
+                  </p>
+                </div>
+              )}
             </div>
 
             <footer className="flex justify-end gap-3 border-t border-slate-800 pt-4">

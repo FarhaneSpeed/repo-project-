@@ -3,7 +3,13 @@ const db = require('../config/db');
 // 1. Récupérer tous les arrondissements
 exports.getAllArrondissements = async (req, res) => {
     try {
-        const [rows] = await db.query('SELECT * FROM arrondissements ORDER BY id ASC');
+        const isAgent = String(req.user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
+        const [rows] = await db.query(
+            `SELECT * FROM arrondissements
+             ${isAgent ? 'WHERE id = ?' : ''}
+             ORDER BY id ASC`,
+            isAgent ? [req.user.arrondissement_id] : []
+        );
         res.status(200).json({
             success: true,
             data: rows
@@ -11,6 +17,24 @@ exports.getAllArrondissements = async (req, res) => {
     } catch (error) {
         console.error('Erreur lors de la récupération des arrondissements :', error.message);
         res.status(500).json({ success: false, message: 'Erreur serveur' });
+    }
+};
+
+exports.getArrondissementById = async (req, res) => {
+    try {
+        const isAgent = String(req.user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
+        const districtFilter = isAgent ? ' AND id = ?' : '';
+        const [rows] = await db.query(
+            `SELECT * FROM arrondissements WHERE id = ?${districtFilter}`,
+            isAgent ? [req.params.id, req.user.arrondissement_id] : [req.params.id]
+        );
+        if (!rows.length) {
+            return res.status(404).json({ success: false, message: 'Arrondissement non trouvé.' });
+        }
+        return res.status(200).json({ success: true, data: rows[0] });
+    } catch (error) {
+        console.error('Erreur lors de la récupération de l’arrondissement :', error.message);
+        return res.status(500).json({ success: false, message: 'Erreur serveur.' });
     }
 };
 

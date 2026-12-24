@@ -1,5 +1,6 @@
 const cron = require('node-cron');
 const db = require('../config/db');
+const { transitionLeaseStatus, transitionLocalStatus } = require('./transitions');
 
 const TIMEZONE = 'Africa/Libreville';
 const REMINDER_TITLE = 'Rappel : votre bail arrive à échéance dans 3 mois';
@@ -16,12 +17,7 @@ async function expireEndedLeases() {
         );
 
         for (const lease of leases) {
-            await connection.query(
-                `UPDATE baux
-                 SET statut = 'EXPIRE'
-                 WHERE id = ? AND statut = 'ACTIF' AND date_fin < CURDATE()`,
-                [lease.id]
-            );
+            await transitionLeaseStatus(connection, lease.id, 'EXPIRE');
             if (!lease.local_id) continue;
 
             const [otherOpenLeases] = await connection.query(
@@ -32,12 +28,13 @@ async function expireEndedLeases() {
                 [lease.local_id]
             );
             if (otherOpenLeases.length === 0) {
-                await connection.query(
-                    `UPDATE locaux_municipaux
-                     SET statut = 'DISPONIBLE'
-                     WHERE id = ? AND statut = 'OCCUPE'`,
+                const [locals] = await connection.query(
+                    'SELECT statut FROM locaux_municipaux WHERE id = ? FOR UPDATE',
                     [lease.local_id]
                 );
+                if (locals[0]?.statut === 'OCCUPE') {
+                    await transitionLocalStatus(connection, lease.local_id, 'DISPONIBLE');
+                }
             }
         }
 

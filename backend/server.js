@@ -1,14 +1,26 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path'); // <-- Importez le module path
-require('dotenv').config();
+const envConfig = require('dotenv').config({ path: path.join(__dirname, '.env') });
+if (envConfig.error && envConfig.error.code !== 'ENOENT') throw envConfig.error;
+if (
+    envConfig.parsed?.STRIPE_SECRET_KEY &&
+    process.env.STRIPE_SECRET_KEY !== envConfig.parsed.STRIPE_SECRET_KEY
+) {
+    console.warn('STRIPE_SECRET_KEY définie dans l’environnement système : cette valeur masque celle de backend/.env.');
+}
 
 // Initialisation de la base de données (déclenche le test de connexion)
 const db = require('./src/config/db');
 const { startBailExpiryReminderScheduler } = require('./src/services/bailExpiryReminderService');
+const { startPaymentReminderScheduler } = require('./src/services/paymentReminderService');
+const paymentController = require('./src/controllers/paymentController');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+
+// Stripe signe le corps brut du webhook ; cette route doit précéder le parseur JSON.
+app.post('/api/v1/paiements/webhook', express.raw({ type: 'application/json' }), paymentController.handleStripeWebhook);
 
 // Middlewares globaux
 app.use(cors({
@@ -38,6 +50,7 @@ const localRoutes = require('./src/routes/localRoutes');
 const userRoutes = require('./src/routes/userRoutes');
 const commercantRoutes = require('./src/routes/commercantRoutes'); // <-- Module Commerçant
 const messagerieRoutes = require('./src/routes/messagerieRoutes');
+const agentRoutes = require('./src/routes/agentRoutes');
 
 app.use('/api/v1/arrondissements', arrondissementRoutes);
 app.use('/api/v1/auth', authRoutes);
@@ -45,9 +58,12 @@ app.use('/api/v1/locaux', localRoutes);
 app.use('/api/v1/utilisateurs', userRoutes);
 app.use('/api/v1/commercant', commercantRoutes); // <-- Enregistrement de l'API Commerçant
 app.use('/api/v1/messagerie', messagerieRoutes);
+app.use('/api/v1/agent', agentRoutes);
 
 const bailRoutes = require('./src/routes/bailRoutes');
 app.use('/api/v1/baux', bailRoutes);
+const paymentRoutes = require('./src/routes/paymentRoutes');
+app.use('/api/v1/paiements', paymentRoutes);
 
 // ==========================================
 // LANCEMENT DU SERVEUR (toujours en dernier)
@@ -55,4 +71,5 @@ app.use('/api/v1/baux', bailRoutes);
 app.listen(PORT, () => {
     console.log(`🚀 Serveur en cours d'exécution sur : http://localhost:${PORT}`);
     startBailExpiryReminderScheduler();
+    startPaymentReminderScheduler();
 });

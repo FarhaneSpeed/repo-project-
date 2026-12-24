@@ -1,17 +1,20 @@
-import { LayoutDashboard, Map, FileText, Users, LogOut, Building2, Mail } from 'lucide-react';
+import { LayoutDashboard, Map, FileText, Users, LogOut, Building2, Mail, ClipboardCheck, CreditCard } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, onLogout, user, width = 260, unreadMessagesCount = 0 }) {
   const allMenuItems = [
     { id: 'dashboard', label: "Vue d'ensemble", icon: LayoutDashboard },
     { id: 'map', label: 'Carte SIG & Locaux', icon: Map },
     { id: 'baux', label: 'Suivi des Baux', icon: FileText },
+    { id: 'paiements', label: 'Suivi des paiements', icon: CreditCard },
+    { id: 'agent', label: 'Espace agent', icon: ClipboardCheck },
+    { id: 'agent_review', label: 'Propositions agents', icon: ClipboardCheck },
     { id: 'users', label: 'Gestion Utilisateurs', icon: Users },
     { id: 'messagerie', label: 'Messagerie municipale', icon: Mail },
   ];
   const isMunicipalAgent = String(user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
   const menuItems = isMunicipalAgent
-    ? allMenuItems.filter((item) => ['map', 'baux'].includes(item.id))
-    : allMenuItems;
+    ? allMenuItems.filter((item) => ['map', 'baux', 'agent'].includes(item.id))
+    : allMenuItems.filter((item) => item.id !== 'agent');
 
   const showLabels = width >= 170;
 

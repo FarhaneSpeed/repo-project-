@@ -1,4 +1,12 @@
 const db = require('../config/db');
+const {
+    transitionLeaseStatus,
+    transitionLocalStatus,
+    assertApprovedDemand,
+    assertRentMatchesLocal,
+    assertLeaseDatesEditable
+} = require('../services/transitions');
+const { recordAgentAction } = require('../utils/agentAudit');
 
 // Récupérer la liste des baux + historique enrichi (locataire, local, dates début/fin)
 exports.getAllBaux = async (req, res) => {
@@ -74,11 +82,19 @@ exports.getAllBaux = async (req, res) => {
     }
 };
 
-// Mettre à jour les dates de début / fin et le loyer d'un bail
+// Mettre à jour les dates de début / fin d'un bail
 exports.updateBailDates = async (req, res) => {
+    let connection;
     try {
         const { id } = req.params;
-        const { date_debut, date_fin, loyer_mensuel } = req.body;
+        const { date_debut, date_fin } = req.body;
+
+        if (Object.prototype.hasOwnProperty.call(req.body, 'loyer_mensuel')) {
+            return res.status(400).json({
+                success: false,
+                message: 'Le loyer mensuel fixé pour le local ne peut pas être modifié.'
+            });
+        }
 
         if (!date_debut) {
             return res.status(400).json({ success: false, message: 'La date de début est obligatoire.' });
@@ -87,54 +103,55 @@ exports.updateBailDates = async (req, res) => {
             return res.status(400).json({ success: false, message: 'La date de fin ne peut pas être antérieure à la date de début.' });
         }
 
-        const [existingBaux] = await db.query(
-            `SELECT b.signature_admin, b.signature_commercant, l.arrondissement_id
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+        const isAgent = String(req.user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
+        const districtFilter = isAgent ? ' AND l.arrondissement_id = ?' : '';
+        const [existingBaux] = await connection.query(
+            `SELECT b.signature_admin, b.signature_commercant, b.date_debut, b.date_fin,
+                    l.arrondissement_id
              FROM baux b
              LEFT JOIN locaux_municipaux l ON l.id = b.local_id
-             WHERE b.id = ?`,
-            [id]
+             WHERE b.id = ?${districtFilter} FOR UPDATE`,
+            isAgent ? [id, req.user.arrondissement_id] : [id]
         );
         if (existingBaux.length === 0) {
+            await connection.rollback();
             return res.status(404).json({ success: false, message: 'Bail introuvable.' });
         }
-        if (String(req.user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL' &&
-            Number(existingBaux[0].arrondissement_id) !== Number(req.user.arrondissement_id)) {
-            return res.status(403).json({ success: false, message: 'Accès refusé. Ressource hors de votre arrondissement.' });
-        }
-        if (existingBaux[0].signature_admin || existingBaux[0].signature_commercant) {
-            return res.status(409).json({
-                success: false,
-                message: 'Les dates ne peuvent pas être modifiées après la signature du contrat.'
-            });
+        try {
+            assertLeaseDatesEditable(existingBaux[0]);
+        } catch (error) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: error.message });
         }
 
-        const updates = ['date_debut = ?', 'date_fin = ?'];
-        const params = [date_debut, date_fin || null];
-
-        if (loyer_mensuel !== undefined && loyer_mensuel !== '') {
-            const rent = Number(loyer_mensuel);
-            if (!Number.isFinite(rent) || rent < 0) {
-                return res.status(400).json({ success: false, message: 'Le loyer mensuel doit être un nombre positif.' });
-            }
-            updates.push('loyer_mensuel = ?');
-            params.push(rent);
-        }
-
-        params.push(id);
-
-        const [result] = await db.query(
-            `UPDATE baux SET ${updates.join(', ')} WHERE id = ?`,
-            params
+        const [result] = await connection.query(
+            'UPDATE baux SET date_debut = ?, date_fin = ? WHERE id = ?',
+            [date_debut, date_fin || null, id]
         );
 
         if (result.affectedRows === 0) {
+            await connection.rollback();
             return res.status(404).json({ success: false, message: 'Bail introuvable.' });
         }
 
+        await recordAgentAction(connection, req, {
+            action: 'BAIL_DATES_MODIFIEES',
+            entityType: 'BAIL',
+            entityId: Number(id),
+            before: { date_debut: existingBaux[0].date_debut, date_fin: existingBaux[0].date_fin },
+            after: { date_debut, date_fin: date_fin || null }
+        });
+
+        await connection.commit();
         return res.status(200).json({ success: true, message: 'Dates du bail mises à jour avec succès.' });
     } catch (error) {
+        if (connection) await connection.rollback();
         console.error('Erreur mise à jour dates bail :', error.message);
         return res.status(500).json({ success: false, message: 'Erreur serveur.' });
+    } finally {
+        if (connection) connection.release();
     }
 };
 
@@ -151,23 +168,20 @@ exports.deleteBail = async (req, res) => {
         connection = await db.getConnection();
         await connection.beginTransaction();
 
+        const isAgent = String(req.user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
+        const districtFilter = isAgent ? ' AND l.arrondissement_id = ?' : '';
         const [leases] = await connection.query(
             `SELECT b.local_id, b.statut, b.signature_admin, b.signature_commercant,
-                    l.arrondissement_id
+                    l.arrondissement_id, l.statut AS local_statut
              FROM baux b
              LEFT JOIN locaux_municipaux l ON l.id = b.local_id
-             WHERE b.id = ? FOR UPDATE`,
-            [bailId]
+             WHERE b.id = ?${districtFilter} FOR UPDATE`,
+            isAgent ? [bailId, req.user.arrondissement_id] : [bailId]
         );
 
         if (!leases.length) {
             await connection.rollback();
             return res.status(404).json({ success: false, message: 'Bail introuvable.' });
-        }
-        if (String(req.user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL' &&
-            Number(leases[0].arrondissement_id) !== Number(req.user.arrondissement_id)) {
-            await connection.rollback();
-            return res.status(403).json({ success: false, message: 'Accès refusé. Ressource hors de votre arrondissement.' });
         }
 
         if (leases[0].statut === 'ACTIF' || leases[0].statut === 'RESILIE' ||
@@ -195,19 +209,26 @@ exports.deleteBail = async (req, res) => {
                  LIMIT 1`,
                 [localId]
             );
-            if (!activeLeases.length) {
-                await connection.query(
-                    'UPDATE locaux_municipaux SET statut = ? WHERE id = ?',
-                    ['DISPONIBLE', localId]
-                );
+            if (!activeLeases.length && leases[0].local_statut !== 'DISPONIBLE') {
+                await transitionLocalStatus(connection, localId, 'DISPONIBLE');
             }
         }
 
+        await recordAgentAction(connection, req, {
+            action: 'BAIL_BROUILLON_SUPPRIME',
+            entityType: 'BAIL',
+            entityId: Number(bailId),
+            before: { statut: leases[0].statut, local_id: localId },
+            after: null
+        });
         await connection.commit();
         return res.status(200).json({ success: true, message: 'Bail supprimé avec succès.' });
     } catch (error) {
         if (connection) await connection.rollback();
         console.error('Erreur suppression bail :', error.message);
+        if (/Transition interdite|bail en attente ou actif|local introuvable/.test(error.message)) {
+            return res.status(409).json({ success: false, message: error.message });
+        }
         if (error.code === 'ER_ROW_IS_REFERENCED_2') {
             return res.status(409).json({
                 success: false,
@@ -221,29 +242,31 @@ exports.deleteBail = async (req, res) => {
 };
 
 exports.createBail = async (req, res) => {
+    if (Object.prototype.hasOwnProperty.call(req.body, 'loyer_mensuel')) {
+        return res.status(400).json({
+            success: false,
+            message: 'Le loyer mensuel fixé pour le local ne peut pas être modifié.'
+        });
+    }
+
     const {
         commercant_id,
         demande_local_id,
         local_id,
         date_debut,
         date_fin,
-        loyer_mensuel,
         contrat_titre,
         contrat_contenu
     } = req.body;
 
-    if (!commercant_id || !demande_local_id || !local_id || !date_debut || loyer_mensuel === undefined || loyer_mensuel === '') {
-        return res.status(400).json({ success: false, message: 'Une demande de local approuvée, le commerçant, le local, la date de début et le loyer sont obligatoires.' });
+    if (!commercant_id || !demande_local_id || !local_id || !date_debut) {
+        return res.status(400).json({ success: false, message: 'Une demande de local approuvée, le commerçant, le local et la date de début sont obligatoires.' });
     }
 
     if (date_fin && new Date(date_fin) < new Date(date_debut)) {
         return res.status(400).json({ success: false, message: 'La date de fin ne peut pas être antérieure à la date de début.' });
     }
 
-    const rent = Number(loyer_mensuel);
-    if (!Number.isFinite(rent) || rent < 0) {
-        return res.status(400).json({ success: false, message: 'Le loyer mensuel doit être un nombre positif.' });
-    }
     if ((contrat_titre && String(contrat_titre).length > 200) ||
         (contrat_contenu && String(contrat_contenu).length > 50000)) {
         return res.status(400).json({ success: false, message: 'Le titre ou le contenu du contrat dépasse la limite autorisée.' });
@@ -261,13 +284,13 @@ exports.createBail = async (req, res) => {
             [demande_local_id]
         );
         const demande = demandes[0];
-        if (!demande || demande.statut !== 'APPROUVEE' ||
-            Number(demande.commercant_id) !== Number(commercant_id) ||
-            Number(demande.local_id) !== Number(local_id)) {
+        try {
+            assertApprovedDemand(demande, commercant_id, local_id);
+        } catch (error) {
             await connection.rollback();
             return res.status(409).json({
                 success: false,
-                message: 'Un bail ne peut être créé que pour le commerçant et le local d’une demande approuvée.'
+                message: error.message
             });
         }
 
@@ -292,9 +315,13 @@ exports.createBail = async (req, res) => {
             return res.status(409).json({ success: false, message: 'Cette demande a déjà été utilisée pour créer un bail.' });
         }
 
+        const agentDistrictFilter = req.user.role === 'AGENT_MUNICIPAL'
+            ? ' AND arrondissement_id = ?' : '';
         const [locals] = await connection.query(
-            'SELECT arrondissement_id, statut FROM locaux_municipaux WHERE id = ? FOR UPDATE',
-            [local_id]
+            `SELECT arrondissement_id, statut, loyer FROM locaux_municipaux
+             WHERE id = ?${agentDistrictFilter} FOR UPDATE`,
+            req.user.role === 'AGENT_MUNICIPAL'
+                ? [local_id, req.user.arrondissement_id] : [local_id]
         );
         const local = locals[0];
 
@@ -303,14 +330,31 @@ exports.createBail = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Local municipal introuvable.' });
         }
 
-        if (req.user.role === 'AGENT_MUNICIPAL' && Number(local.arrondissement_id) !== Number(req.user.arrondissement_id)) {
-            await connection.rollback();
-            return res.status(403).json({ success: false, message: 'Accès refusé. Ressource hors de votre arrondissement.' });
-        }
-
         if (local.statut !== 'DISPONIBLE') {
             await connection.rollback();
             return res.status(409).json({ success: false, message: 'Ce local n’est plus disponible.' });
+        }
+
+        if (local.loyer === null || local.loyer === undefined || String(local.loyer).trim() === '') {
+            await connection.rollback();
+            return res.status(409).json({
+                success: false,
+                message: 'Le loyer mensuel doit être défini sur la fiche du local avant la création du bail.'
+            });
+        }
+        const rent = Number(local.loyer);
+        if (!Number.isFinite(rent) || rent < 0) {
+            await connection.rollback();
+            return res.status(409).json({
+                success: false,
+                message: 'Le loyer mensuel enregistré pour ce local est invalide.'
+            });
+        }
+        try {
+            assertRentMatchesLocal(rent, local.loyer);
+        } catch (error) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: error.message });
         }
 
         const reference = `BAIL-${Date.now()}`;
@@ -333,10 +377,20 @@ exports.createBail = async (req, res) => {
                 demande_local_id
             ]
         );
-        await connection.query(
-            'UPDATE locaux_municipaux SET statut = ? WHERE id = ?',
-            ['OCCUPE', local_id]
-        );
+        await transitionLocalStatus(connection, local_id, 'OCCUPE');
+        await recordAgentAction(connection, req, {
+            action: 'BAIL_BROUILLON_CREE',
+            entityType: 'BAIL',
+            entityId: result.insertId,
+            before: null,
+            after: {
+                local_id,
+                demande_local_id,
+                commercant_id,
+                statut: 'EN_ATTENTE',
+                loyer_mensuel: rent
+            }
+        });
         await connection.commit();
 
         return res.status(201).json({
@@ -349,6 +403,9 @@ exports.createBail = async (req, res) => {
         console.error('Erreur création bail :', error.message);
         if (error.code === 'ER_NO_REFERENCED_ROW_2') {
             return res.status(400).json({ success: false, message: 'Le commerçant ou le local spécifié n’existe pas.' });
+        }
+        if (/Transition interdite|local |Local municipal|loyer du bail/.test(error.message)) {
+            return res.status(409).json({ success: false, message: error.message });
         }
         return res.status(500).json({ success: false, message: 'Erreur serveur lors de la création du bail.' });
     } finally {
@@ -393,12 +450,10 @@ exports.updateBailStatus = async (req, res) => {
             });
         }
 
-        await connection.query(
-            `UPDATE baux
-             SET statut = 'RESILIE', date_fin = CURDATE(), motif_resiliation = ?
-             WHERE id = ?`,
-            [motifResiliation, req.params.id]
-        );
+        await transitionLeaseStatus(connection, req.params.id, 'RESILIE', {
+            date_fin: new Date().toISOString().slice(0, 10),
+            motif_resiliation: motifResiliation
+        });
 
         const referenceBail = leases[0].reference_bail || `BAIL-${req.params.id}`;
         const [messageResult] = await connection.query(
@@ -425,10 +480,7 @@ exports.updateBailStatus = async (req, res) => {
             [leases[0].local_id, req.params.id]
         );
         if (leases[0].local_id && otherLeases.length === 0) {
-            await connection.query(
-                'UPDATE locaux_municipaux SET statut = ? WHERE id = ?',
-                ['DISPONIBLE', leases[0].local_id]
-            );
+            await transitionLocalStatus(connection, leases[0].local_id, 'DISPONIBLE');
         }
 
         await connection.commit();
@@ -439,6 +491,9 @@ exports.updateBailStatus = async (req, res) => {
     } catch (error) {
         if (connection) await connection.rollback();
         console.error('Erreur mise à jour statut bail :', error.message);
+        if (/Transition interdite|Seul un bail/.test(error.message)) {
+            return res.status(409).json({ success: false, message: error.message });
+        }
         return res.status(500).json({ success: false, message: 'Erreur serveur lors de la mise à jour du bail.' });
     } finally {
         if (connection) connection.release();
