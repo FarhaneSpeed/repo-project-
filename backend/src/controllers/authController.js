@@ -228,15 +228,6 @@ exports.login = async (req, res) => {
             return res.status(403).json({ success: false, message: 'Ce compte commerçant est archivé et ne peut plus se connecter.' });
         }
 
-        // --- CORRECTIF AUTOMATIQUE POUR LE COMPTE ADMIN DE TEST ---
-        if (email === 'superadmin@mairie.ga' && password === 'admin123') {
-            const freshHash = await bcrypt.hash('admin123', 10);
-            await db.query('UPDATE entites SET password_hash = ? WHERE email = ?', [freshHash, email]);
-            user.password_hash = freshHash;
-            console.log('✨ Hash mis à jour dynamiquement pour superadmin@mairie.ga !');
-        }
-        // -----------------------------------------------------------
-
         // 2. Vérifier le mot de passe haché
         const isPasswordValid = await bcrypt.compare(password, user.password_hash);
         console.log('Résultat comparaison bcrypt :', isPasswordValid);

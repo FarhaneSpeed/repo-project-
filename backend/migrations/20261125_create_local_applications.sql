@@ -18,7 +18,7 @@ CREATE TABLE demandes_locaux (
         FOREIGN KEY (decided_by) REFERENCES entites(id) ON DELETE SET NULL,
     INDEX idx_demandes_locaux_statut (statut),
     INDEX idx_demandes_locaux_commercant (commercant_id)
-);
+) ENGINE=InnoDB;
 
 ALTER TABLE baux
     ADD COLUMN demande_local_id INT NULL,

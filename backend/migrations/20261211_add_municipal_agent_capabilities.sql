@@ -25,7 +25,7 @@ CREATE TABLE avis_instruction (
     CONSTRAINT fk_avis_instruction_agent
         FOREIGN KEY (agent_id) REFERENCES entites(id) ON DELETE RESTRICT,
     INDEX idx_avis_instruction_demande (demande_local_id, created_at)
-);
+) ENGINE=InnoDB;
 
 CREATE TABLE demande_notes_internes (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -38,7 +38,7 @@ CREATE TABLE demande_notes_internes (
     CONSTRAINT fk_demande_notes_agent
         FOREIGN KEY (agent_id) REFERENCES entites(id) ON DELETE RESTRICT,
     INDEX idx_demande_notes_demande (demande_local_id, created_at)
-);
+) ENGINE=InnoDB;
 
 CREATE TABLE agent_etats_lieux (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -55,7 +55,7 @@ CREATE TABLE agent_etats_lieux (
     CONSTRAINT fk_agent_etat_agent
         FOREIGN KEY (agent_id) REFERENCES entites(id) ON DELETE RESTRICT,
     INDEX idx_agent_etat_local (local_id, created_at)
-);
+) ENGINE=InnoDB;
 
 CREATE TABLE agent_case_documents (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -88,7 +88,7 @@ CREATE TABLE agent_case_documents (
     INDEX idx_agent_doc_demande (demande_local_id),
     INDEX idx_agent_doc_bail (bail_id),
     INDEX idx_agent_doc_local (local_id)
-);
+) ENGINE=InnoDB;
 
 CREATE TABLE agent_signalements_locaux (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -102,7 +102,7 @@ CREATE TABLE agent_signalements_locaux (
     CONSTRAINT fk_agent_signalement_agent
         FOREIGN KEY (agent_id) REFERENCES entites(id) ON DELETE RESTRICT,
     INDEX idx_agent_signalement_local (local_id, created_at)
-);
+) ENGINE=InnoDB;
 
 CREATE TABLE agent_propositions_resiliation (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -121,7 +121,7 @@ CREATE TABLE agent_propositions_resiliation (
     CONSTRAINT fk_agent_resiliation_decider
         FOREIGN KEY (decided_by) REFERENCES entites(id) ON DELETE SET NULL,
     INDEX idx_agent_resiliation_statut (statut, created_at)
-);
+) ENGINE=InnoDB;
 
 CREATE TABLE agent_propositions_locaux (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -140,7 +140,7 @@ CREATE TABLE agent_propositions_locaux (
     CONSTRAINT fk_agent_proposition_decider
         FOREIGN KEY (decided_by) REFERENCES entites(id) ON DELETE SET NULL,
     INDEX idx_agent_proposition_statut (statut, created_at)
-);
+) ENGINE=InnoDB;
 
 ALTER TABLE agent_case_documents
     ADD COLUMN local_proposition_id INT NULL,
@@ -166,7 +166,7 @@ CREATE TABLE agent_notifications (
     CONSTRAINT fk_agent_notification_arrondissement
         FOREIGN KEY (arrondissement_id) REFERENCES arrondissements(id) ON DELETE RESTRICT,
     INDEX idx_agent_notification_recipient (recipient_id, read_at, created_at)
-);
+) ENGINE=InnoDB;
 
 CREATE TABLE municipal_agent_audit_log (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -184,4 +184,4 @@ CREATE TABLE municipal_agent_audit_log (
         FOREIGN KEY (arrondissement_id) REFERENCES arrondissements(id) ON DELETE RESTRICT,
     INDEX idx_agent_audit_entity (entity_type, entity_id, created_at),
     INDEX idx_agent_audit_actor (agent_id, created_at)
-);
+) ENGINE=InnoDB;

@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS avis_echeance (
     UNIQUE KEY uq_avis_echeance_bail_type_periode (bail_id, type_facture, periode_debut, periode_fin),
     INDEX idx_avis_echeance_commercant (commercant_id, created_at),
     INDEX idx_avis_echeance_date_limite (statut, date_limite, rappel_envoye_le)
-);
+) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS paiements_en_ligne (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -34,4 +34,4 @@ CREATE TABLE IF NOT EXISTS paiements_en_ligne (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_paiements_en_ligne_avis FOREIGN KEY (facture_id) REFERENCES avis_echeance(id) ON DELETE RESTRICT,
     UNIQUE KEY uq_paiements_en_ligne_avis (facture_id)
-);
+) ENGINE=InnoDB;

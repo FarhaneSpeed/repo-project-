@@ -2,6 +2,8 @@
 
 API Express/MySQL du backend permettant de gérer les arrondissements, les locaux municipaux, les commerçants, les demandes d'attribution, les baux, les signatures, la messagerie municipale et les rappels d'échéance.
 
+L'architecture cible multi-tenant et la trajectoire de transition sont décrites dans [`../ARCHITECTURE.md`](../ARCHITECTURE.md). Ce document décrit l'organisation visée ; le backend actuel reste une application mono-commune.
+
 ## Vue d'ensemble
 
 - Serveur : Express 5
@@ -23,15 +25,15 @@ npm install
 npm start
 ```
 
-Le serveur utilise `PORT` ou le port `5000`. Le fichier `backend/.env` est chargé relativement à `server.js`, quel que soit le dossier depuis lequel le serveur est lancé. Les variables déjà définies dans l'environnement du processus restent prioritaires ; le serveur avertit si `STRIPE_SECRET_KEY` masque la valeur du fichier. Aucun script de test automatisé n'est fourni ; `npm test` est actuellement un espace réservé.
+Le serveur utilise `PORT` ou le port `5000`. Le fichier `backend/.env` est chargé relativement à `server.js`, quel que soit le dossier depuis lequel le serveur est lancé. Les variables déjà définies dans l'environnement du processus restent prioritaires ; le serveur avertit si `STRIPE_SECRET_KEY` masque la valeur du fichier. `npm test` exécute les tests Node.js du dossier `test/`.
 
 Variables d'environnement attendues :
 
 ```env
 PORT=5000
 DB_HOST=localhost
-DB_USER=root
-DB_PASSWORD=
+DB_USER=municipal_app
+DB_PASSWORD=change-me-locally
 DB_NAME=db_locaux_municipaux
 JWT_ACCESS_SECRET=secret-access
 JWT_REFRESH_SECRET=secret-refresh
@@ -70,26 +72,34 @@ La persistance est principalement directe : les contrôleurs exécutent des requ
 `server.js` :
 
 - charge `backend/.env` relativement à `server.js`
-- initialise la connexion MySQL
+- vérifie la connexion MySQL avant d'accepter des requêtes
 - configure Express et CORS
 - limite les corps JSON à 2 Mo
 - sert `uploads/` sur `/uploads`
 - monte les routes API
-- lance le planificateur des rappels de baux
+- lance les planificateurs de rappels après vérification de la base
 - expose `GET /api/v1` pour tester l'API
 
 ## Base de données
 
-`src/config/db.js` crée un pool MySQL Promise avec les valeurs suivantes :
+`src/config/db.js` crée un pool MySQL Promise. `DB_USER`, `DB_NAME` et `DB_PASSWORD` doivent être définies explicitement ; aucun compte `root` ni mot de passe vide n'est choisi par défaut. En production, `DB_HOST` doit également être défini et `DB_PASSWORD` ne peut pas être vide.
 
-| Variable | Défaut |
+| Variable | Règle |
 |---|---|
-| `DB_HOST` | `localhost` |
-| `DB_USER` | `root` |
-| `DB_PASSWORD` | chaîne vide |
-| `DB_NAME` | `db_locaux_municipaux` |
+| `DB_HOST` | `localhost` hors production ; obligatoire en production |
+| `DB_USER` | Obligatoire, sans compte par défaut |
+| `DB_PASSWORD` | Variable obligatoire ; vide autorisé uniquement hors production |
+| `DB_NAME` | Obligatoire, sans base par défaut |
 
-Une connexion est testée au démarrage et le pool est exporté pour les contrôleurs.
+Le pool est créé sans connexion implicite à l'import. Au démarrage, le serveur exécute `SELECT 1` ; en cas d'échec, il ne commence pas à écouter et n'active pas les planificateurs.
+
+### Migrations
+
+Le runner `npm run migrate -- YYYYMMDD_description.sql` applique uniquement le fichier explicitement nommé, enregistre son checksum dans `schema_migrations` et refuse de rejouer un fichier dont le contenu a changé. Il ne parcourt pas et ne rejoue pas automatiquement les migrations historiques ; leur état doit être établi avant tout usage sur une base existante. Les opérations purement DML doivent être idempotentes ; les DDL MySQL peuvent valider implicitement des étapes. En cas d'échec partiel d'un DDL, inspecter l'état et créer une migration corrective au lieu de relancer aveuglément le même fichier.
+
+L'ordre prévu est `20261226_create_tenant_identity_foundation.sql`, puis `20261226_backfill_tenant_identity.sql`, puis `20261226_tenantize_geography_locals.sql`, puis `20261227_tenantize_allocations.sql`. Ne pas les appliquer à une base existante avant d'avoir vérifié le schéma réel et répété le backfill ; le runner permet de tracer une application mais ne remplace pas la validation du plan de migration.
+
+`npm run tenant:preflight` est une inspection en lecture seule des tables, moteurs, colonnes `tenant_id` et colonnes source requises par le backfill des comptes dans la base sélectionnée. Elle n'affiche pas de valeurs métier et ne remplace pas l'audit des relations ou des orphelins.
 
 ## Rôles réellement utilisés
 
@@ -592,6 +602,28 @@ Ajoute la catégorie d'activité aux demandes de locaux. Appliquer cette migrati
 ### `20261223_add_allowed_activities_to_locals.sql`
 
 Ajoute la liste JSON des activités autorisées par local. Après migration, les usages des locaux existants restent provisoires jusqu'à ce qu'un administrateur les confirme dans la gestion des locaux.
+
+### `20261226_create_tenant_identity_foundation.sql`
+
+Prépare les tables `communes`, `users` et `tenant_memberships` et enregistre Libreville comme premier tenant. Cette migration est un brouillon de fondation : elle ne copie pas les comptes de `entites`, ne rattache aucune donnée métier et n'active pas encore l'authentification tenantée. Ne pas l'appliquer à la base actuelle avant d'avoir comparé le DDL déployé, préparé le backfill des identités et testé la migration sur une copie restaurée.
+
+### `20261226_backfill_tenant_identity.sql`
+
+Copie les comptes de `entites` vers `users` avec leur identifiant source conservé, puis crée leur adhésion Libreville en convertissant `SUPER_ADMIN` en `TENANT_ADMIN`. Les rôles inconnus, les courriels en conflit, les agents sans arrondissement et les doublons empêchent l'insertion au lieu d'être corrigés silencieusement. C'est un brouillon de migration de données : ne l'appliquer qu'après comparaison du DDL et répétition contrôlée des deux migrations.
+
+### `20261226_tenantize_geography_locals.sql`
+
+Convertit `arrondissements` puis `locaux_municipaux` en InnoDB, ajoute `tenant_id`, rattache les arrondissements à Libreville et les locaux via leur arrondissement, puis pose les contraintes composites tenant/arrondissement. Cette migration DDL n'est pas automatiquement récupérable après une exécution partielle : après tout échec, inspecter l'état exact et écrire une migration forward corrective au lieu de relancer aveuglément le fichier.
+
+### `20261227_tenantize_allocations.sql`
+
+Convertit `demandes_locaux` puis `baux` en InnoDB et ajoute leur portée tenantée, sans modifier les références historiques de commerçants ou de locaux. Les clés composites vers ces références ne sont volontairement pas ajoutées tant que les orphelins ne sont pas réconciliés.
+
+## Authentification tenantée expérimentale
+
+L'API `POST /api/v2/auth/login` vérifie un compte dans `users` et retourne un jeton court de sélection ainsi que les communes auxquelles il est membre. `POST /api/v2/auth/select-tenant` vérifie l'adhésion en base avant d'émettre les jetons tenantés. `GET /api/v2/auth/me` recharge l'adhésion active et expose le contexte vérifié ; `refresh` fait tourner le jeton stocké sous forme hachée et `logout` le révoque.
+
+`GET /api/v2/arrondissements`, `GET /api/v2/arrondissements/:id`, `GET /api/v2/locaux`, `GET /api/v2/locaux/:id` et `GET /api/v2/demandes[/:id]` utilisent le tenant authentifié ; les agents sont limités à leur arrondissement et les commerçants à leur identité historique rattachée. Le catalogue public `GET /api/v2/public/communes/:slug/locaux[/:id]` résout le tenant par slug et ne publie que les locaux disponibles. Les routes géographiques dépendent de `20261226_tenantize_geography_locals.sql`, les demandes de `20261227_tenantize_allocations.sql`. Les routes métier v1 et les domaines non listés (création/instruction des demandes, baux, exports, fichiers et paiements) ne sont pas encore tenantés ; ne pas activer un second tenant.
 
 ## Dossiers de fichiers
 

@@ -5,7 +5,9 @@
   "main": "server.js",
   "scripts": {
     "test": "node --test",
-    "start": "node server.js"
+    "start": "node server.js",
+    "migrate": "node scripts/migrate.js",
+    "tenant:preflight": "node scripts/tenant-preflight.js"
   },
   "keywords": [],
   "author": "",

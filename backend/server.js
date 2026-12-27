@@ -10,7 +10,7 @@ if (
     console.warn('STRIPE_SECRET_KEY définie dans l’environnement système : cette valeur masque celle de backend/.env.');
 }
 
-// Initialisation de la base de données (déclenche le test de connexion)
+// Initialisation du pool de base de données
 const db = require('./src/config/db');
 const { startBailExpiryReminderScheduler } = require('./src/services/bailExpiryReminderService');
 const { startPaymentReminderScheduler } = require('./src/services/paymentReminderService');
@@ -64,12 +64,42 @@ const bailRoutes = require('./src/routes/bailRoutes');
 app.use('/api/v1/baux', bailRoutes);
 const paymentRoutes = require('./src/routes/paymentRoutes');
 app.use('/api/v1/paiements', paymentRoutes);
+const tenantAuthRoutes = require('./src/routes/tenantAuthRoutes');
+app.use('/api/v2/auth', tenantAuthRoutes);
+const tenantLocalRoutes = require('./src/routes/tenantLocalRoutes');
+app.use('/api/v2/locaux', tenantLocalRoutes);
+const tenantArrondissementRoutes = require('./src/routes/tenantArrondissementRoutes');
+app.use('/api/v2/arrondissements', tenantArrondissementRoutes);
+const tenantPublicRoutes = require('./src/routes/tenantPublicRoutes');
+app.use('/api/v2/public', tenantPublicRoutes);
+const tenantDemandRoutes = require('./src/routes/tenantDemandRoutes');
+app.use('/api/v2/demandes', tenantDemandRoutes);
+const tenantLeaseRoutes = require('./src/routes/tenantLeaseRoutes');
+app.use('/api/v2/baux', tenantLeaseRoutes);
 
 // ==========================================
 // LANCEMENT DU SERVEUR (toujours en dernier)
 // ==========================================
-app.listen(PORT, () => {
-    console.log(`🚀 Serveur en cours d'exécution sur : http://localhost:${PORT}`);
-    startBailExpiryReminderScheduler();
-    startPaymentReminderScheduler();
-});
+async function startServer() {
+    await db.query('SELECT 1');
+
+    return new Promise((resolve, reject) => {
+        const server = app.listen(PORT, () => {
+            console.log(`🚀 Serveur en cours d'exécution sur : http://localhost:${PORT}`);
+            startBailExpiryReminderScheduler();
+            startPaymentReminderScheduler();
+            resolve(server);
+        });
+
+        server.once('error', reject);
+    });
+}
+
+if (require.main === module) {
+    startServer().catch((error) => {
+        console.error('❌ Impossible de démarrer le serveur :', error.message);
+        process.exitCode = 1;
+    });
+}
+
+module.exports = { app, startServer };
