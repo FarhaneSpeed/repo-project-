@@ -2,6 +2,7 @@ const db = require('../config/db');
 const { recordAgentAction } = require('../utils/agentAudit');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const session = require('../services/sessionService');
 const fs = require('fs');
 const path = require('path');
 
@@ -207,57 +208,41 @@ exports.updateProfile = async (req, res) => {
 // ==========================================
 exports.login = async (req, res) => {
     try {
-        const { email, password } = req.body;
-        console.log('--- TENTATIVE DE CONNEXION ---');
-        console.log('Email reçu :', email);
+        const email = String(req.body.email || '').trim();
+        const { password, tenant_slug: slug } = req.body;
 
         if (!email || !password) {
             return res.status(400).json({ success: false, message: 'Veuillez fournir un email et un mot de passe.' });
         }
 
-        // 1. Récupérer l'entité (utilisateur) par son email
-        const [users] = await db.query('SELECT * FROM entites WHERE email = ?', [email]);
-        console.log('Utilisateurs trouvés en base :', users.length);
-
-        if (users.length === 0) {
-            return res.status(401).json({ success: false, message: 'Identifiants invalides (Email inconnu).' });
+        const user = await session.findUserByEmail(email);
+        if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+            return res.status(401).json({ success: false, message: 'Identifiants invalides.' });
+        }
+        if (user.statut !== 'ACTIVE') {
+            return res.status(403).json({ success: false, message: 'Ce compte est archivé ou suspendu.' });
         }
 
-        const user = users[0];
-        if (user.archived_at) {
-            return res.status(403).json({ success: false, message: 'Ce compte commerçant est archivé et ne peut plus se connecter.' });
+        const memberships = await session.findMemberships(user.id);
+        const matches = slug ? memberships.filter((m) => m.slug === slug) : memberships;
+        if (matches.length === 0) {
+            return res.status(403).json({ success: false, message: 'Aucun accès actif à cette commune.' });
+        }
+        if (matches.length > 1) {
+            return res.status(409).json({
+                success: false,
+                needCommune: true,
+                message: 'Choisissez votre commune.',
+                communes: matches.map(({ slug: code, nom }) => ({ slug: code, nom }))
+            });
         }
 
-        // 2. Vérifier le mot de passe haché
-        const isPasswordValid = await bcrypt.compare(password, user.password_hash);
-        console.log('Résultat comparaison bcrypt :', isPasswordValid);
+        const membership = matches[0];
+        const { accessToken, refreshToken } = session.signTokens(user, membership);
+        await session.storeRefreshToken(membership.id, refreshToken);
+        await db.query('UPDATE entites SET is_online = 1, last_seen = NOW() WHERE id = ?', [user.id]);
 
-        if (!isPasswordValid) {
-            return res.status(401).json({ success: false, message: 'Identifiants invalides (Mot de passe incorrect).' });
-        }
-
-        // 3. Récupérer son rôle et son arrondissement associé dans la table roles_geolocalises
-        const [roleRows] = await db.query('SELECT * FROM roles_geolocalises WHERE utilisateur_id = ?', [user.id]);
-        
-        const userRoleData = roleRows.length > 0 ? roleRows[0] : { role: 'COMMERCANT', arrondissement_id: user.arrondissement_id };
-
-        // 4. Générer les tokens JWT
-        const payload = {
-            id: user.id,
-            email: user.email,
-            role: userRoleData.role,
-            arrondissement_id: userRoleData.arrondissement_id
-        };
-
-        const accessToken = jwt.sign(payload, process.env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-        const refreshToken = jwt.sign(payload, process.env.JWT_REFRESH_SECRET, { expiresIn: '7d' });
-
-        await db.query('UPDATE roles_geolocalises SET refresh_token = ? WHERE utilisateur_id = ?', [refreshToken, user.id]);
-        await db.query(
-            'UPDATE entites SET is_online = 1, last_seen = NOW() WHERE id = ?',
-            [user.id]
-        );
-
+        const role = session.apiRole(membership.role);
         res.status(200).json({
             success: true,
             message: 'Connexion réussie !',
@@ -270,8 +255,10 @@ exports.login = async (req, res) => {
                 email: user.email,
                 type_entite: user.type_entite,
                 profile_photo_url: user.profile_photo_url || null,
-                role: userRoleData.role,
-                arrondissement_id: userRoleData.arrondissement_id
+                role,
+                arrondissement_id: membership.arrondissement_id,
+                tenant_id: membership.tenant_id,
+                commune: membership.nom
             }
         });
 
@@ -296,42 +283,20 @@ exports.refresh = async (req, res) => {
     }
 
     try {
-        const [roleRows] = await db.query(
-            'SELECT role, arrondissement_id, refresh_token FROM roles_geolocalises WHERE utilisateur_id = ?',
-            [decoded.id]
-        );
-        const roleData = roleRows[0];
+        const membership = await session.findActiveMembership(decoded.id, decoded.tenant_id);
+        if (!membership) {
+            return res.status(403).json({ success: false, message: 'Ce compte ne peut plus renouveler sa session.' });
+        }
 
-        if (!roleData || roleData.refresh_token !== refreshToken) {
+        const tokens = session.signTokens({ id: decoded.id, email: decoded.email }, membership);
+        // Remplace l'empreinte seulement si le jeton présenté est encore le bon.
+        const rotated = await session.rotateRefreshToken(membership.id, refreshToken, tokens.refreshToken);
+        if (!rotated) {
             return res.status(401).json({ success: false, message: 'Jeton de renouvellement révoqué.' });
         }
-        const [users] = await db.query(
-            'SELECT archived_at FROM entites WHERE id = ?',
-            [decoded.id]
-        );
-        if (users.length === 0 || users[0].archived_at) {
-            return res.status(403).json({ success: false, message: 'Ce compte est archivé et ne peut plus renouveler sa session.' });
-        }
+        await db.query('UPDATE entites SET is_online = 1, last_seen = NOW() WHERE id = ?', [decoded.id]);
 
-        const payload = {
-            id: decoded.id,
-            email: decoded.email,
-            role: roleData.role,
-            arrondissement_id: roleData.arrondissement_id
-        };
-        const accessToken = jwt.sign(payload, process.env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-        const nextRefreshToken = jwt.sign(payload, process.env.JWT_REFRESH_SECRET, { expiresIn: '7d' });
-
-        await db.query(
-            'UPDATE roles_geolocalises SET refresh_token = ? WHERE utilisateur_id = ?',
-            [nextRefreshToken, decoded.id]
-        );
-        await db.query(
-            'UPDATE entites SET is_online = 1, last_seen = NOW() WHERE id = ?',
-            [decoded.id]
-        );
-
-        return res.status(200).json({ success: true, accessToken, refreshToken: nextRefreshToken });
+        return res.status(200).json({ success: true, ...tokens });
     } catch (error) {
         console.error('Erreur lors du renouvellement du jeton :', error.message);
         return res.status(500).json({ success: false, message: 'Erreur serveur lors du renouvellement du jeton.' });
@@ -358,18 +323,20 @@ exports.logout = async (req, res) => {
         return res.status(200).json({ success: true });
     }
 
+    let decoded;
     try {
-        const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
-        await db.query(
-            'UPDATE roles_geolocalises SET refresh_token = NULL WHERE utilisateur_id = ?',
-            [decoded.id]
-        );
-        await db.query(
-            'UPDATE entites SET is_online = 0, last_seen = NOW() WHERE id = ?',
-            [decoded.id]
-        );
+        decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
+    } catch {
+        return res.status(200).json({ success: true });
+    }
+
+    try {
+        if (await session.revokeRefreshToken(refreshToken)) {
+            await db.query('UPDATE entites SET is_online = 0, last_seen = NOW() WHERE id = ?', [decoded.id]);
+        }
         return res.status(200).json({ success: true });
     } catch (error) {
-        return res.status(200).json({ success: true });
+        console.error('Erreur lors de la déconnexion :', error.message);
+        return res.status(500).json({ success: false, message: 'Erreur serveur' });
     }
 };

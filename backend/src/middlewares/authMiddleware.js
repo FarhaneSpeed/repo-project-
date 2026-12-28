@@ -1,6 +1,6 @@
 const jwt = require('jsonwebtoken');
-const db = require('../config/db');
 const { checkRoleAndGeo } = require('./accessControl');
+const session = require('../services/sessionService');
 
 // 1. Middleware de vérification du Token JWT
 exports.verifyToken = (req, res, next) => {
@@ -16,20 +16,12 @@ exports.verifyToken = (req, res, next) => {
             return res.status(403).json({ success: false, message: 'Jeton invalide ou expiré.' });
         }
         try {
-            const [users] = await db.query(
-                `SELECT e.archived_at, e.arrondissement_id AS entity_arrondissement_id,
-                        r.role, r.arrondissement_id AS role_arrondissement_id
-                 FROM entites e
-                 LEFT JOIN roles_geolocalises r ON r.utilisateur_id = e.id
-                 WHERE e.id = ?`,
-                [user.id]
-            );
-            if (users.length === 0 || users[0].archived_at) {
-                return res.status(403).json({ success: false, message: 'Ce compte est archivé ou introuvable.' });
+            const membership = await session.findActiveMembership(user.id, user.tenant_id);
+            if (!membership) {
+                return res.status(403).json({ success: false, message: 'Session invalide. Veuillez vous reconnecter.' });
             }
-            const currentRole = users[0].role || 'COMMERCANT';
-            const currentArrondissementId =
-                users[0].role_arrondissement_id ?? users[0].entity_arrondissement_id;
+            const currentRole = session.apiRole(membership.role);
+            const currentArrondissementId = membership.arrondissement_id;
             if (currentRole === 'AGENT_MUNICIPAL' && !currentArrondissementId) {
                 return res.status(403).json({
                     success: false,

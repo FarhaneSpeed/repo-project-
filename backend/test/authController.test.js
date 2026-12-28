@@ -34,12 +34,13 @@ test('login rejects the legacy test credential without rewriting the stored pass
 
     db.query = async (sql) => {
         queries.push(sql);
-        if (sql === 'SELECT * FROM entites WHERE email = ?') {
+        if (sql.includes('FROM users u')) {
             return [[{
                 id: 1,
                 email: 'superadmin@mairie.ga',
                 password_hash: storedPasswordHash,
-                type_entite: 'SUPER_ADMIN'
+                type_entite: 'SUPER_ADMIN',
+                statut: 'ACTIVE'
             }]];
         }
         throw new Error(`Unexpected database query: ${sql}`);
@@ -53,7 +54,7 @@ test('login rejects the legacy test credential without rewriting the stored pass
 
         assert.equal(res.statusCode, 401);
         assert.equal(res.body.success, false);
-        assert.deepEqual(queries, ['SELECT * FROM entites WHERE email = ?']);
+        assert.equal(queries.length, 1);
     } finally {
         db.query = originalQuery;
     }

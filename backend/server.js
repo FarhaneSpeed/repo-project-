@@ -64,8 +64,6 @@ const bailRoutes = require('./src/routes/bailRoutes');
 app.use('/api/v1/baux', bailRoutes);
 const paymentRoutes = require('./src/routes/paymentRoutes');
 app.use('/api/v1/paiements', paymentRoutes);
-const tenantAuthRoutes = require('./src/routes/tenantAuthRoutes');
-app.use('/api/v2/auth', tenantAuthRoutes);
 const tenantLocalRoutes = require('./src/routes/tenantLocalRoutes');
 app.use('/api/v2/locaux', tenantLocalRoutes);
 const tenantArrondissementRoutes = require('./src/routes/tenantArrondissementRoutes');

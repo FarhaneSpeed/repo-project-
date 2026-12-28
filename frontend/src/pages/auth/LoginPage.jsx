@@ -6,6 +6,7 @@ export default function LoginPage({ onSwitchToRegister, onLoginSuccess }) {
   const [formData, setFormData] = useState({ email: '', password: '' });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [communes, setCommunes] = useState([]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -20,6 +21,10 @@ export default function LoginPage({ onSwitchToRegister, onLoginSuccess }) {
       });
 
       const data = await response.json();
+
+      if (data.needCommune) {
+        setCommunes(data.communes);
+      }
 
       if (!response.ok) {
         throw new Error(data.message || 'Erreur lors de la connexion');
@@ -61,7 +66,10 @@ export default function LoginPage({ onSwitchToRegister, onLoginSuccess }) {
                 type="email"
                 placeholder="superadmin@mairie.ga"
                 value={formData.email}
-                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                onChange={(e) => {
+                  setCommunes([]);
+                  setFormData({ email: e.target.value, password: formData.password });
+                }}
                 required
               />
             </div>
@@ -80,6 +88,23 @@ export default function LoginPage({ onSwitchToRegister, onLoginSuccess }) {
               />
             </div>
           </div>
+
+          {communes.length > 0 && (
+            <div className="input-group">
+              <label htmlFor="commune">Commune</label>
+              <select
+                id="commune"
+                value={formData.tenant_slug || ''}
+                onChange={(e) => setFormData({ ...formData, tenant_slug: e.target.value })}
+                required
+              >
+                <option value="">Choisir…</option>
+                {communes.map((commune) => (
+                  <option key={commune.slug} value={commune.slug}>{commune.nom}</option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <button type="submit" className="btn-primary" disabled={loading}>
             {loading ? 'Connexion en cours...' : (
