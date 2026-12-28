@@ -3,6 +3,7 @@ import { MapContainer, TileLayer, Marker, Popup, Polygon, useMap, useMapEvents }
 import L from 'leaflet';
 import { MapPin, Building2, Plus, Trash2, Edit3, Filter, X, Ruler, Maximize2 } from 'lucide-react';
 import { apiFetch } from '../../services/api';
+import useArrondissements from '../../services/useArrondissements';
 
 const ACTIVITY_OPTIONS = [
   { value: 'COMMERCE_DETAIL', label: 'Commerce de détail' },
@@ -144,6 +145,7 @@ function ClickableMapSelector({ onSelect }) {
 export default function MapManagement({ selectedArrondissement, user }) {
   const canManageLocals = ['SUPER_ADMIN', 'ADMIN'].includes(String(user?.role || '').toUpperCase());
   const [locaux, setLocaux] = useState([]);
+  const arrondissements = useArrondissements();
   const [filterStatus, setFilterStatus] = useState('ALL');
   const [showModal, setShowModal] = useState(false);
   const [editingLocal, setEditingLocal] = useState(null);
@@ -201,7 +203,7 @@ export default function MapManagement({ selectedArrondissement, user }) {
     setEditingLocal(null);
     setFormData({
       nom: '',
-      arrondissement_id: '1',
+      arrondissement_id: String(arrondissements[0]?.id ?? ''),
       type_local: 'COMMERCE',
       statut: 'DISPONIBLE',
       loyer: '',
@@ -616,12 +618,9 @@ export default function MapManagement({ selectedArrondissement, user }) {
                     onChange={(e) => setFormData({ ...formData, arrondissement_id: e.target.value })}
                     className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white outline-none focus:border-amber-500"
                   >
-                    <option value="1">1er Arrondissement</option>
-                    <option value="2">2e Arrondissement</option>
-                    <option value="3">3e Arrondissement</option>
-                    <option value="4">4e Arrondissement</option>
-                    <option value="5">5e Arrondissement</option>
-                    <option value="6">6e Arrondissement</option>
+                    {arrondissements.map((a) => (
+                      <option key={a.id} value={String(a.id)}>{a.nom}</option>
+                    ))}
                   </select>
                 </div>
 

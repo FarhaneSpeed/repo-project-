@@ -6,9 +6,9 @@ exports.getAllArrondissements = async (req, res) => {
         const isAgent = String(req.user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
         const [rows] = await db.query(
             `SELECT * FROM arrondissements
-             ${isAgent ? 'WHERE id = ?' : ''}
+             WHERE tenant_id = ?${isAgent ? ' AND id = ?' : ''}
              ORDER BY id ASC`,
-            isAgent ? [req.user.arrondissement_id] : []
+            isAgent ? [req.user.tenant_id, req.user.arrondissement_id] : [req.user.tenant_id]
         );
         res.status(200).json({
             success: true,
@@ -25,8 +25,10 @@ exports.getArrondissementById = async (req, res) => {
         const isAgent = String(req.user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
         const districtFilter = isAgent ? ' AND id = ?' : '';
         const [rows] = await db.query(
-            `SELECT * FROM arrondissements WHERE id = ?${districtFilter}`,
-            isAgent ? [req.params.id, req.user.arrondissement_id] : [req.params.id]
+            `SELECT * FROM arrondissements WHERE id = ? AND tenant_id = ?${districtFilter}`,
+            isAgent
+                ? [req.params.id, req.user.tenant_id, req.user.arrondissement_id]
+                : [req.params.id, req.user.tenant_id]
         );
         if (!rows.length) {
             return res.status(404).json({ success: false, message: 'Arrondissement non trouvé.' });
@@ -48,8 +50,8 @@ exports.createArrondissement = async (req, res) => {
         }
 
         const [result] = await db.query(
-            'INSERT INTO arrondissements (nom, code_postal, description) VALUES (?, ?, ?)',
-            [nom, code_postal, description || null]
+            'INSERT INTO arrondissements (tenant_id, nom, code_postal, description) VALUES (?, ?, ?, ?)',
+            [req.user.tenant_id, nom, code_postal, description || null]
         );
 
         res.status(201).json({
@@ -70,8 +72,8 @@ exports.updateArrondissement = async (req, res) => {
         const { nom, code_postal, description } = req.body;
 
         const [result] = await db.query(
-            'UPDATE arrondissements SET nom = ?, code_postal = ?, description = ? WHERE id = ?',
-            [nom, code_postal, description, id]
+            'UPDATE arrondissements SET nom = ?, code_postal = ?, description = ? WHERE id = ? AND tenant_id = ?',
+            [nom, code_postal, description, id, req.user.tenant_id]
         );
 
         if (result.affectedRows === 0) {
@@ -94,7 +96,7 @@ exports.deleteArrondissement = async (req, res) => {
         const { id } = req.params;
 
         // La contrainte FOREIGN KEY (RESTRICT) empêchera la suppression s'il y a des locaux ou entités rattachés
-        const [result] = await db.query('DELETE FROM arrondissements WHERE id = ?', [id]);
+        const [result] = await db.query('DELETE FROM arrondissements WHERE id = ? AND tenant_id = ?', [id, req.user.tenant_id]);
 
         if (result.affectedRows === 0) {
             return res.status(404).json({ success: false, message: 'Arrondissement non trouvé.' });

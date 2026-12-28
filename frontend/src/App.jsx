@@ -90,8 +90,10 @@ export default function App() {
         user={user}
         onLogout={handleLogout}
         onUserUpdated={(updatedUser) => {
-          localStorage.setItem('user', JSON.stringify(updatedUser));
-          setUser(updatedUser);
+          // Conserve la commune, absente de la réponse du profil.
+          const nextUser = { ...user, ...updatedUser };
+          localStorage.setItem('user', JSON.stringify(nextUser));
+          setUser(nextUser);
         }}
       />
     );

@@ -53,10 +53,11 @@ exports.getAllLocaux = async (req, res) => {
       FROM locaux_municipaux l
       JOIN arrondissements a ON l.arrondissement_id = a.id
     `;
-    const params = [];
+    query += ' WHERE l.tenant_id = ?';
+    const params = [req.user.tenant_id];
 
     if (arrondissementId) {
-      query += ' WHERE l.arrondissement_id = ?';
+      query += ' AND l.arrondissement_id = ?';
       params.push(arrondissementId);
     }
 
@@ -84,9 +85,9 @@ exports.getLocalById = async (req, res) => {
       SELECT l.*, a.nom as arrondissement_nom, a.code_postal
       FROM locaux_municipaux l
       JOIN arrondissements a ON l.arrondissement_id = a.id
-      WHERE l.id = ?${districtFilter}
+      WHERE l.id = ? AND l.tenant_id = ?${districtFilter}
     `,
-      isAgent ? [id, req.user.arrondissement_id] : [id]
+      isAgent ? [id, req.user.tenant_id, req.user.arrondissement_id] : [id, req.user.tenant_id]
     );
 
     if (rows.length === 0) {
@@ -144,10 +145,11 @@ exports.createLocal = async (req, res) => {
     await connection.beginTransaction();
     const [result] = await connection.query(
       `INSERT INTO locaux_municipaux
-       (nom, type_local, adresse, capacite, arrondissement_id, statut, loyer,
+       (tenant_id, nom, type_local, adresse, capacite, arrondissement_id, statut, loyer,
         longueur, largeur, superficie, lat, lng, activites_autorisees_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
+        req.user.tenant_id,
         nom,
         type_local,
         adresse || null,
@@ -207,8 +209,8 @@ exports.updateLocal = async (req, res) => {
     connection = await db.getConnection();
     await connection.beginTransaction();
     const [locals] = await connection.query(
-      'SELECT statut, loyer, activites_autorisees_json FROM locaux_municipaux WHERE id = ? FOR UPDATE',
-      [id]
+      'SELECT statut, loyer, activites_autorisees_json FROM locaux_municipaux WHERE id = ? AND tenant_id = ? FOR UPDATE',
+      [id, req.user.tenant_id]
     );
     if (!locals.length) {
       await connection.rollback();
@@ -277,6 +279,9 @@ exports.updateLocal = async (req, res) => {
   } catch (error) {
     if (connection) await connection.rollback();
     console.error('Erreur lors de la mise à jour du local :', error.message);
+    if (error.code === 'ER_NO_REFERENCED_ROW_2') {
+      return res.status(400).json({ success: false, message: "L'arrondissement spécifié n'existe pas." });
+    }
     if (/Transition interdite|Le local/.test(error.message)) {
       return res.status(409).json({ success: false, message: error.message });
     }
@@ -291,7 +296,7 @@ exports.deleteLocal = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const [result] = await db.query('DELETE FROM locaux_municipaux WHERE id = ?', [id]);
+    const [result] = await db.query('DELETE FROM locaux_municipaux WHERE id = ? AND tenant_id = ?', [id, req.user.tenant_id]);
 
     if (result.affectedRows === 0) {
       return res.status(404).json({ success: false, message: 'Local municipal non trouvé.' });
@@ -303,6 +308,12 @@ exports.deleteLocal = async (req, res) => {
     });
   } catch (error) {
     console.error('Erreur lors de la suppression du local :', error.message);
+    if (error.code === 'ER_ROW_IS_REFERENCED_2') {
+      return res.status(409).json({
+        success: false,
+        message: 'Impossible de supprimer ce local : des demandes, baux ou dossiers y sont rattachés.'
+      });
+    }
     res.status(500).json({ success: false, message: 'Erreur serveur' });
   }
 };

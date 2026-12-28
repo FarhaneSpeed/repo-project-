@@ -136,13 +136,15 @@ exports.getAvailableLocauxForDemand = async (req, res) => {
                     l.arrondissement_id, a.nom AS arrondissement_nom
              FROM locaux_municipaux l
              LEFT JOIN arrondissements a ON l.arrondissement_id = a.id
-             WHERE l.statut = 'DISPONIBLE'
+             WHERE l.tenant_id = ?
+               AND l.statut = 'DISPONIBLE'
                AND NOT EXISTS (
                    SELECT 1 FROM demandes_locaux d
                    LEFT JOIN baux b ON b.demande_local_id = d.id
                    WHERE d.local_id = l.id AND d.statut = 'APPROUVEE' AND b.id IS NULL
                )
-             ORDER BY l.arrondissement_id, l.nom`
+             ORDER BY l.arrondissement_id, l.nom`,
+            [req.user.tenant_id]
         );
         const data = rows.map((local) => {
             const {

@@ -1,26 +1,21 @@
 import { Bell, MapPin, UserCircle } from 'lucide-react';
+import useArrondissements from '../../services/useArrondissements';
 
 export default function Header({ user, selectedArrondissement, setSelectedArrondissement, onProfileClick, onMessagesClick, unreadMessagesCount = 0 }) {
   const isMunicipalAgent = String(user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
-  const arrondissementNames = {
-    1: '1er Arrondissement',
-    2: '2e Arrondissement',
-    3: '3e Arrondissement',
-    4: '4e Arrondissement',
-    5: '5e Arrondissement',
-    6: '6e Arrondissement'
-  };
+  const arrondissements = useArrondissements();
+  const agentArrondissement = arrondissements.find((a) => a.id === Number(user?.arrondissement_id));
 
   return (
     <header className="bg-slate-900 border-b border-slate-800 h-20 px-8 flex items-center justify-between text-white">
-      <div aria-hidden="true" />
+      <p className="text-lg font-semibold">{user?.commune ? `Commune de ${user.commune}` : ''}</p>
 
       <div className="flex items-center gap-6">
         <div className="flex items-center gap-2 bg-slate-800 px-3 py-2 rounded-xl border border-slate-700">
           <MapPin className="w-4 h-4 text-amber-500" />
           {isMunicipalAgent ? (
             <span className="text-sm font-medium text-white">
-              {arrondissementNames[user?.arrondissement_id] || `Arrondissement n°${user?.arrondissement_id}`}
+              {agentArrondissement?.nom || 'Mon arrondissement'}
             </span>
           ) : (
             <select
@@ -31,12 +26,9 @@ export default function Header({ user, selectedArrondissement, setSelectedArrond
               className="bg-transparent border-none outline-none text-sm text-white cursor-pointer"
             >
               <option value="ALL" className="bg-slate-900">🌐 Vue d'ensemble (Commune)</option>
-              <option value="1" className="bg-slate-900">1er Arrondissement</option>
-              <option value="2" className="bg-slate-900">2e Arrondissement</option>
-              <option value="3" className="bg-slate-900">3e Arrondissement</option>
-              <option value="4" className="bg-slate-900">4e Arrondissement</option>
-              <option value="5" className="bg-slate-900">5e Arrondissement</option>
-              <option value="6" className="bg-slate-900">6e Arrondissement</option>
+              {arrondissements.map((a) => (
+                <option key={a.id} value={String(a.id)} className="bg-slate-900">{a.nom}</option>
+              ))}
             </select>
           )}
         </div>
