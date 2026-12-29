@@ -2,9 +2,10 @@ async function recordAgentAction(connection, req, { action, entityType, entityId
     if (String(req.user?.role || '').toUpperCase() !== 'AGENT_MUNICIPAL') return;
     await connection.query(
         `INSERT INTO municipal_agent_audit_log
-         (agent_id, arrondissement_id, action, entity_type, entity_id, before_data, after_data)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         (tenant_id, agent_id, arrondissement_id, action, entity_type, entity_id, before_data, after_data)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [
+            req.user.tenant_id,
             req.user.id,
             req.user.arrondissement_id,
             action,

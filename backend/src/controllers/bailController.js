@@ -51,9 +51,9 @@ exports.getAllBaux = async (req, res) => {
             LEFT JOIN entites admin_signer ON b.signature_admin_par = admin_signer.id
             LEFT JOIN locaux_municipaux l ON b.local_id = l.id
             LEFT JOIN arrondissements a ON l.arrondissement_id = a.id
-            WHERE 1 = 1
+            WHERE b.tenant_id = ?
         `;
-        const params = [];
+        const params = [req.user.tenant_id];
 
         if (local_id) {
             query += ' AND b.local_id = ?';
@@ -112,8 +112,8 @@ exports.updateBailDates = async (req, res) => {
                     l.arrondissement_id
              FROM baux b
              LEFT JOIN locaux_municipaux l ON l.id = b.local_id
-             WHERE b.id = ?${districtFilter} FOR UPDATE`,
-            isAgent ? [id, req.user.arrondissement_id] : [id]
+             WHERE b.id = ? AND b.tenant_id = ?${districtFilter} FOR UPDATE`,
+            isAgent ? [id, req.user.tenant_id, req.user.arrondissement_id] : [id, req.user.tenant_id]
         );
         if (existingBaux.length === 0) {
             await connection.rollback();
@@ -175,8 +175,8 @@ exports.deleteBail = async (req, res) => {
                     l.arrondissement_id, l.statut AS local_statut
              FROM baux b
              LEFT JOIN locaux_municipaux l ON l.id = b.local_id
-             WHERE b.id = ?${districtFilter} FOR UPDATE`,
-            isAgent ? [bailId, req.user.arrondissement_id] : [bailId]
+             WHERE b.id = ? AND b.tenant_id = ?${districtFilter} FOR UPDATE`,
+            isAgent ? [bailId, req.user.tenant_id, req.user.arrondissement_id] : [bailId, req.user.tenant_id]
         );
 
         if (!leases.length) {
@@ -280,8 +280,8 @@ exports.createBail = async (req, res) => {
         const [demandes] = await connection.query(
             `SELECT id, commercant_id, local_id, statut
              FROM demandes_locaux
-             WHERE id = ? FOR UPDATE`,
-            [demande_local_id]
+             WHERE id = ? AND tenant_id = ? FOR UPDATE`,
+            [demande_local_id, req.user.tenant_id]
         );
         const demande = demandes[0];
         try {
@@ -295,8 +295,11 @@ exports.createBail = async (req, res) => {
         }
 
         const [merchants] = await connection.query(
-            'SELECT id FROM entites WHERE id = ? AND archived_at IS NULL FOR UPDATE',
-            [commercant_id]
+            `SELECT e.id FROM entites e
+             JOIN tenant_memberships m ON m.user_id = e.id
+             WHERE e.id = ? AND e.archived_at IS NULL AND m.tenant_id = ?
+               AND m.role = 'COMMERCANT' AND m.statut = 'ACTIVE' FOR UPDATE`,
+            [commercant_id, req.user.tenant_id]
         );
         if (merchants.length === 0) {
             await connection.rollback();
@@ -319,9 +322,9 @@ exports.createBail = async (req, res) => {
             ? ' AND arrondissement_id = ?' : '';
         const [locals] = await connection.query(
             `SELECT arrondissement_id, statut, loyer FROM locaux_municipaux
-             WHERE id = ?${agentDistrictFilter} FOR UPDATE`,
+             WHERE id = ? AND tenant_id = ?${agentDistrictFilter} FOR UPDATE`,
             req.user.role === 'AGENT_MUNICIPAL'
-                ? [local_id, req.user.arrondissement_id] : [local_id]
+                ? [local_id, req.user.tenant_id, req.user.arrondissement_id] : [local_id, req.user.tenant_id]
         );
         const local = locals[0];
 
@@ -360,10 +363,11 @@ exports.createBail = async (req, res) => {
         const reference = `BAIL-${Date.now()}`;
         const [result] = await connection.query(
             `INSERT INTO baux
-             (reference_bail, commercant_id, local_id, date_debut, date_fin, loyer_mensuel,
+             (tenant_id, reference_bail, commercant_id, local_id, date_debut, date_fin, loyer_mensuel,
               statut, created_by, contrat_titre, contrat_contenu, demande_local_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
+                req.user.tenant_id,
                 reference,
                 commercant_id,
                 local_id,
@@ -432,8 +436,8 @@ exports.updateBailStatus = async (req, res) => {
         const [leases] = await connection.query(
             `SELECT local_id, commercant_id, reference_bail, statut,
                     signature_admin, signature_commercant
-             FROM baux WHERE id = ? FOR UPDATE`,
-            [req.params.id]
+             FROM baux WHERE id = ? AND tenant_id = ? FOR UPDATE`,
+            [req.params.id, req.user.tenant_id]
         );
         if (!leases.length) {
             await connection.rollback();
@@ -458,19 +462,20 @@ exports.updateBailStatus = async (req, res) => {
         const referenceBail = leases[0].reference_bail || `BAIL-${req.params.id}`;
         const [messageResult] = await connection.query(
             `INSERT INTO municipal_messages
-             (sender_id, bail_id, title, body, message_type, created_at)
-             VALUES (?, ?, ?, ?, 'MESSAGE', NOW())`,
+                (tenant_id, sender_id, bail_id, title, body, message_type, created_at)
+             VALUES (?, ?, ?, ?, ?, 'MESSAGE', NOW())`,
             [
-                req.user.id,
+                req.user.tenant_id,
+req.user.id,
                 req.params.id,
                 `Résiliation du contrat de bail — ${referenceBail}`,
                 `Le Super-Admin a résilié le contrat de bail ${referenceBail}.\n\nMotif de résiliation :\n${motifResiliation}`
             ]
         );
         await connection.query(
-            `INSERT INTO municipal_message_recipients (message_id, recipient_id)
-             VALUES (?, ?)`,
-            [messageResult.insertId, leases[0].commercant_id]
+            `INSERT INTO municipal_message_recipients (tenant_id, message_id, recipient_id)
+             VALUES (?, ?, ?)`,
+            [req.user.tenant_id, messageResult.insertId, leases[0].commercant_id]
         );
 
         const [otherLeases] = await connection.query(
@@ -504,7 +509,7 @@ exports.updateBailStatus = async (req, res) => {
 
 exports.getContratsTypes = async (req, res) => {
     try {
-        const [rows] = await db.query('SELECT * FROM contrats_types ORDER BY id ASC');
+        const [rows] = await db.query('SELECT * FROM contrats_types WHERE tenant_id = ? ORDER BY id ASC', [req.user.tenant_id]);
         return res.status(200).json({ success: true, data: rows });
     } catch (error) {
         console.error('Erreur récupération contrats types :', error.message);
@@ -519,8 +524,8 @@ exports.createContratType = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Le titre et le contenu du modèle sont obligatoires.' });
         }
         const [result] = await db.query(
-            'INSERT INTO contrats_types (titre, type_local, duree_mois_defaut, preavis_mois, contenu_template) VALUES (?, ?, ?, ?, ?)',
-            [titre, type_local || 'TOUS', Number(duree_mois_defaut) || 12, Number(preavis_mois) || 3, contenu_template]
+            'INSERT INTO contrats_types (tenant_id, titre, type_local, duree_mois_defaut, preavis_mois, contenu_template) VALUES (?, ?, ?, ?, ?, ?)',
+            [req.user.tenant_id, titre, type_local || 'TOUS', Number(duree_mois_defaut) || 12, Number(preavis_mois) || 3, contenu_template]
         );
         return res.status(201).json({
             success: true,
@@ -541,8 +546,8 @@ exports.updateContratType = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Le titre et le contenu du modèle sont obligatoires.' });
         }
         const [result] = await db.query(
-            'UPDATE contrats_types SET titre = ?, type_local = ?, duree_mois_defaut = ?, preavis_mois = ?, contenu_template = ? WHERE id = ?',
-            [titre, type_local || 'TOUS', Number(duree_mois_defaut) || 12, Number(preavis_mois) || 3, contenu_template, id]
+            'UPDATE contrats_types SET titre = ?, type_local = ?, duree_mois_defaut = ?, preavis_mois = ?, contenu_template = ? WHERE id = ? AND tenant_id = ?',
+            [titre, type_local || 'TOUS', Number(duree_mois_defaut) || 12, Number(preavis_mois) || 3, contenu_template, id, req.user.tenant_id]
         );
         if (result.affectedRows === 0) {
             return res.status(404).json({ success: false, message: 'Modèle de contrat introuvable.' });

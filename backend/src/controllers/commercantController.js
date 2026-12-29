@@ -80,10 +80,10 @@ exports.getDashboardData = async (req, res) => {
              LEFT JOIN arrondissements a ON l.arrondissement_id = a.id
              LEFT JOIN entites e ON b.commercant_id = e.id
              LEFT JOIN entites admin_signer ON b.signature_admin_par = admin_signer.id
-             WHERE b.commercant_id = ? AND b.statut IN ('ACTIF', 'EN_ATTENTE')
+             WHERE b.commercant_id = ? AND b.tenant_id = ? AND b.statut IN ('ACTIF', 'EN_ATTENTE')
              ORDER BY CASE WHEN b.statut = 'EN_ATTENTE' THEN 0 ELSE 1 END, b.id DESC
              LIMIT 1`,
-            [userId]
+            [userId, req.user.tenant_id]
         );
 
         const [demandesLocaux] = await db.query(
@@ -96,10 +96,10 @@ exports.getDashboardData = async (req, res) => {
              LEFT JOIN locaux_municipaux l ON d.local_id = l.id
              LEFT JOIN arrondissements a ON l.arrondissement_id = a.id
              LEFT JOIN baux b ON b.demande_local_id = d.id
-             WHERE d.commercant_id = ?
+             WHERE d.commercant_id = ? AND d.tenant_id = ?
              ORDER BY d.id DESC
              LIMIT 1`,
-            [userId]
+            [userId, req.user.tenant_id]
         );
         if (demandesLocaux[0]) {
             demandesLocaux[0].reference = `DL-${String(demandesLocaux[0].id).padStart(6, '0')}`;
@@ -201,18 +201,18 @@ exports.createDemandeLocal = async (req, res) => {
 
         const [existingBaux] = await connection.query(
             `SELECT id FROM baux
-             WHERE commercant_id = ? AND statut IN ('ACTIF', 'EN_ATTENTE')
+             WHERE commercant_id = ? AND tenant_id = ? AND statut IN ('ACTIF', 'EN_ATTENTE')
              LIMIT 1`,
-            [req.user.id]
+            [req.user.id, req.user.tenant_id]
         );
 
         const [existingDemandes] = await connection.query(
             `SELECT d.id FROM demandes_locaux d
              LEFT JOIN baux b ON b.demande_local_id = d.id
-             WHERE d.commercant_id = ?
+             WHERE d.commercant_id = ? AND d.tenant_id = ?
                AND (d.statut = 'EN_ATTENTE' OR (d.statut = 'APPROUVEE' AND b.id IS NULL))
              LIMIT 1`,
-            [req.user.id]
+            [req.user.id, req.user.tenant_id]
         );
         try {
             assertNoOpenApplication(existingBaux.length, existingDemandes.length);
@@ -223,8 +223,8 @@ exports.createDemandeLocal = async (req, res) => {
 
         const [locaux] = await connection.query(
             `SELECT id, type_local, activites_autorisees_json FROM locaux_municipaux
-             WHERE id = ? AND statut = 'DISPONIBLE' FOR UPDATE`,
-            [localId]
+             WHERE id = ? AND tenant_id = ? AND statut = 'DISPONIBLE' FOR UPDATE`,
+            [localId, req.user.tenant_id]
         );
         if (!locaux.length) {
             await connection.rollback();
@@ -263,9 +263,9 @@ exports.createDemandeLocal = async (req, res) => {
 
         const [result] = await connection.query(
             `INSERT INTO demandes_locaux
-                (commercant_id, local_id, categorie_activite, activite, motivation)
-             VALUES (?, ?, ?, ?, ?)`,
-            [req.user.id, localId, categorieActivite, activite, motivation]
+                (tenant_id, commercant_id, local_id, categorie_activite, activite, motivation)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [req.user.tenant_id, req.user.id, localId, categorieActivite, activite, motivation]
         );
         await connection.commit();
         const reference = `DL-${String(result.insertId).padStart(6, '0')}`;
@@ -299,10 +299,10 @@ exports.getDemandesLocaux = async (req, res) => {
              JOIN locaux_municipaux l ON l.id = d.local_id
              LEFT JOIN arrondissements a ON a.id = l.arrondissement_id
              LEFT JOIN baux b ON b.demande_local_id = d.id
-             ${isAgent ? 'WHERE l.arrondissement_id = ?' : ''}
+             WHERE d.tenant_id = ?${isAgent ? ' AND l.arrondissement_id = ?' : ''}
              ORDER BY CASE d.statut WHEN 'EN_ATTENTE' THEN 0 WHEN 'APPROUVEE' THEN 1 ELSE 2 END,
                        d.created_at DESC`,
-             isAgent ? [req.user.arrondissement_id] : []
+             isAgent ? [req.user.tenant_id, req.user.arrondissement_id] : [req.user.tenant_id]
         );
         rows.forEach((demande) => {
             demande.reference = `DL-${String(demande.id).padStart(6, '0')}`;
@@ -330,8 +330,8 @@ exports.decideDemandeLocal = async (req, res) => {
         connection = await db.getConnection();
         await connection.beginTransaction();
         const [demandes] = await connection.query(
-            'SELECT id, local_id, statut FROM demandes_locaux WHERE id = ? FOR UPDATE',
-            [req.params.id]
+            'SELECT id, local_id, statut FROM demandes_locaux WHERE id = ? AND tenant_id = ? FOR UPDATE',
+            [req.params.id, req.user.tenant_id]
         );
         if (!demandes.length) {
             await connection.rollback();
@@ -497,7 +497,7 @@ exports.enregistrerSignatureBail = async (req, res) => {
         connection = await db.getConnection();
         await connection.beginTransaction();
         transactionStarted = true;
-        const [bauxRows] = await connection.query('SELECT * FROM baux WHERE id = ? FOR UPDATE', [bailId]);
+        const [bauxRows] = await connection.query('SELECT * FROM baux WHERE id = ? AND tenant_id = ? FOR UPDATE', [bailId, req.user.tenant_id]);
         if (bauxRows.length === 0) {
             await connection.rollback();
             transactionStarted = false;
@@ -565,9 +565,10 @@ exports.enregistrerSignatureBail = async (req, res) => {
             );
             const [messageResult] = await connection.query(
                 `INSERT INTO municipal_messages
-                 (sender_id, bail_id, title, body, message_type, created_at)
-                 VALUES (?, ?, ?, ?, 'DOCUMENT', NOW())`,
+                 (tenant_id, sender_id, bail_id, title, body, message_type, created_at)
+                 VALUES (?, ?, ?, ?, ?, 'DOCUMENT', NOW())`,
                 [
+                    req.user.tenant_id,
                     userId,
                     bailId,
                     `Contrat de bail à signer — ${bail.reference_bail || `BAIL-${bailId}`}`,
@@ -575,8 +576,8 @@ exports.enregistrerSignatureBail = async (req, res) => {
                 ]
             );
             await connection.query(
-                'INSERT INTO municipal_message_recipients (message_id, recipient_id) VALUES (?, ?)',
-                [messageResult.insertId, bail.commercant_id]
+                'INSERT INTO municipal_message_recipients (tenant_id, message_id, recipient_id) VALUES (?, ?, ?)',
+                [req.user.tenant_id, messageResult.insertId, bail.commercant_id]
             );
         } else {
             await connection.query(

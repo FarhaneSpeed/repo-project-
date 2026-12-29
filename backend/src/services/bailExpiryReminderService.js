@@ -68,9 +68,9 @@ async function createInAppReminder(lease, senderId) {
         }
 
         const [alertResult] = await connection.query(
-            `INSERT IGNORE INTO bail_expiry_alerts (bail_id, date_fin)
-             VALUES (?, ?)`,
-            [lease.id, lease.date_fin]
+            `INSERT IGNORE INTO bail_expiry_alerts (tenant_id, bail_id, date_fin)
+             VALUES (?, ?, ?)`,
+            [lease.tenant_id, lease.id, lease.date_fin]
         );
         if (alertResult.affectedRows === 0) {
             await connection.rollback();
@@ -88,14 +88,14 @@ async function createInAppReminder(lease, senderId) {
 
         const [messageResult] = await connection.query(
             `INSERT INTO municipal_messages
-             (sender_id, bail_id, title, body, message_type, created_at)
-             VALUES (?, ?, ?, ?, 'RAPPEL', NOW())`,
-            [senderId, lease.id, REMINDER_TITLE, body]
+                (tenant_id, sender_id, bail_id, title, body, message_type, created_at)
+             VALUES (?, ?, ?, ?, ?, 'RAPPEL', NOW())`,
+            [lease.tenant_id, senderId, lease.id, REMINDER_TITLE, body]
         );
         await connection.query(
-            `INSERT INTO municipal_message_recipients (message_id, recipient_id)
-             VALUES (?, ?)`,
-            [messageResult.insertId, lease.commercant_id]
+            `INSERT INTO municipal_message_recipients (tenant_id, message_id, recipient_id)
+             VALUES (?, ?, ?)`,
+            [lease.tenant_id, messageResult.insertId, lease.commercant_id]
         );
         await connection.query(
             `UPDATE bail_expiry_alerts
@@ -118,7 +118,7 @@ async function runBailExpiryReminderCheck() {
     await expireEndedLeases();
 
     const [leases] = await db.query(
-        `SELECT b.id, b.reference_bail, b.commercant_id,
+        `SELECT b.id, b.tenant_id, b.reference_bail, b.commercant_id,
                 DATE_FORMAT(b.date_fin, '%Y-%m-%d') AS date_fin,
                 l.nom AS local_nom
          FROM baux b
@@ -135,19 +135,20 @@ async function runBailExpiryReminderCheck() {
     );
 
     if (leases.length > 0) {
-        const [admins] = await db.query(
-            `SELECT e.id
-             FROM entites e
-             LEFT JOIN roles_geolocalises r ON r.utilisateur_id = e.id
-             WHERE UPPER(e.type_entite) = 'SUPER_ADMIN' OR UPPER(r.role) = 'SUPER_ADMIN'
-             ORDER BY e.id ASC
-             LIMIT 1`
-        );
-        if (admins.length === 0) {
-            throw new Error('Aucun compte Super-Admin disponible pour envoyer les rappels municipaux.');
-        }
-
         for (const lease of leases) {
+            // L'expéditeur est un administrateur de la commune du bail.
+            const [admins] = await db.query(
+                `SELECT user_id AS id
+                 FROM tenant_memberships
+                 WHERE tenant_id = ? AND role = 'TENANT_ADMIN' AND statut = 'ACTIVE'
+                 ORDER BY user_id ASC
+                 LIMIT 1`,
+                [lease.tenant_id]
+            );
+            if (admins.length === 0) {
+                console.error(`Aucun administrateur pour envoyer le rappel du bail ${lease.id}.`);
+                continue;
+            }
             try {
                 const created = await createInAppReminder(lease, admins[0].id);
                 if (created) {
