@@ -101,7 +101,7 @@ async function generateReceipt(invoice) {
         margin: 0,
         info: {
             Title: `Quittance de paiement ${invoice.numero || invoice.id}`,
-            Author: 'Mairie de Libreville',
+            Author: `Mairie de ${invoice.commune_nom || 'Libreville'}`,
             Subject: 'Justificatif de paiement'
         }
     });
@@ -118,7 +118,7 @@ async function generateReceipt(invoice) {
     document.rect(0, 0, PAGE_WIDTH, 169).fill(COLORS.green);
     document.rect(0, 165, PAGE_WIDTH, 4).fill(COLORS.gold);
     document.font('Helvetica-Bold').fontSize(11).fillColor(COLORS.white)
-        .text('MAIRIE DE LIBREVILLE', CONTENT_X, 38, {
+        .text(`MAIRIE DE ${(invoice.commune_nom || 'Libreville').toUpperCase()}`, CONTENT_X, 38, {
             width: CONTENT_WIDTH,
             align: 'center',
             characterSpacing: 1.2
@@ -222,7 +222,7 @@ async function generateReceipt(invoice) {
         .lineWidth(0.8)
         .stroke();
     document.font('Helvetica').fontSize(8).fillColor(COLORS.muted)
-        .text('Document généré automatiquement par la Mairie de Libreville.', CONTENT_X, footerY + 13, {
+        .text(`Document généré automatiquement par la Mairie de ${invoice.commune_nom || 'Libreville'}.`, CONTENT_X, footerY + 13, {
             width: CONTENT_WIDTH,
             align: 'center'
         });

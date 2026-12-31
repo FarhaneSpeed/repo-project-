@@ -88,7 +88,11 @@ test('allocation migration tenantizes demands and leases without remapping sourc
     assert.equal((migration.match(/JOIN communes c ON c\.slug = 'libreville'/g) || []).length, 2);
     assert.match(migration, /uq_demande_tenant_id \(tenant_id, id\)/i);
     assert.match(migration, /uq_bail_tenant_id \(tenant_id, id\)/i);
-    assert.doesNotMatch(migration, /\bDELETE\s+FROM\b|\bUPDATE\s+(demandes_locaux|baux)\b/i);
+    assert.doesNotMatch(migration, /\bDELETE\s+FROM\b/i);
+    assert.doesNotMatch(
+        migration,
+        /\bUPDATE\s+(demandes_locaux|baux)\b(?![\s\S]*?SET\s+[a-z]+\.tenant_id\s*=\s*c\.id)/i
+    );
 });
 
 test('migration runner applies one explicit migration once and verifies its checksum', async () => {

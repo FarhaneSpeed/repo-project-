@@ -22,74 +22,162 @@ function removeProfilePhoto(filePath) {
     }
 }
 
+function legacyEntityTypeFromRole(role) {
+    if (!role) return null;
+    return role === 'COMMERCANT' ? 'COMMERCANT' : 'AGENT';
+}
+
+async function touchPresence(userId, isOnline) {
+    try {
+        await db.query(
+            'UPDATE users SET is_online = ?, last_seen = NOW() WHERE id = ?',
+            [isOnline ? 1 : 0, userId]
+        );
+    } catch (error) {
+        if (error.code !== 'ER_BAD_FIELD_ERROR') {
+            throw error;
+        }
+    }
+}
+
+async function fetchUserProfile(userId, tenantId) {
+    const params = [userId];
+    let tenantFilter = '';
+    if (tenantId) {
+        tenantFilter = ' AND m.tenant_id = ?';
+        params.push(tenantId);
+    }
+
+    const [rows] = await db.query(
+        `SELECT u.id, u.nom, u.prenom, u.email, u.telephone, u.adresse,
+                u.profile_photo_url,
+                m.tenant_id,
+                c.nom AS commune,
+                m.role,
+                m.arrondissement_id,
+                a.nom AS arrondissement_nom
+         FROM users u
+         LEFT JOIN tenant_memberships m
+           ON m.user_id = u.id AND m.statut = 'ACTIVE'${tenantFilter}
+         LEFT JOIN communes c ON c.id = m.tenant_id
+         LEFT JOIN arrondissements a ON a.id = m.arrondissement_id
+         WHERE u.id = ?
+         ORDER BY m.id ASC
+         LIMIT 1`,
+        [...params, userId]
+    );
+
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    return {
+        ...row,
+        role: row.role ? session.apiRole(row.role) : null
+    };
+}
+
 // ==========================================
 // INSCRIPTION
 // ==========================================
 exports.register = async (req, res) => {
+    const connection = await db.getConnection();
     try {
-        const { nom, prenom, email, mot_de_passe, password, telephone, adresse, arrondissement_id } = req.body;
-        
-        // On accepte soit 'mot_de_passe' soit 'password' selon le formulaire
+        const {
+            nom,
+            prenom,
+            email,
+            mot_de_passe,
+            password,
+            telephone,
+            adresse,
+            arrondissement_id,
+            tenant_id,
+            tenant_slug
+        } = req.body;
+
+        const normalizedEmail = String(email || '').trim().toLowerCase();
         const userPassword = mot_de_passe || password;
 
-        if (!email || !userPassword) {
+        if (!normalizedEmail || !userPassword) {
             return res.status(400).json({ success: false, message: 'Veuillez fournir un email et un mot de passe.' });
         }
 
-        // Vérifier si l'entité existe déjà
-        const [existingUsers] = await db.query('SELECT * FROM entites WHERE email = ?', [email]);
+        const [existingUsers] = await connection.query(
+            'SELECT id FROM users WHERE email = ?',
+            [normalizedEmail]
+        );
         if (existingUsers.length > 0) {
             return res.status(400).json({ success: false, message: 'Cet email est déjà utilisé.' });
         }
 
-        // Hachage du mot de passe
+        let resolvedTenantId = tenant_id ? Number(tenant_id) : null;
+        const resolvedArrondissementId = arrondissement_id ? Number(arrondissement_id) : 1;
+
+        if (!resolvedTenantId && tenant_slug) {
+            const [tenants] = await connection.query(
+                "SELECT id FROM communes WHERE slug = ? AND statut = 'ACTIVE' LIMIT 1",
+                [String(tenant_slug).trim()]
+            );
+            resolvedTenantId = tenants[0]?.id || null;
+        }
+
+        if (!resolvedTenantId) {
+            const [arrRows] = await connection.query(
+                'SELECT tenant_id FROM arrondissements WHERE id = ? LIMIT 1',
+                [resolvedArrondissementId]
+            );
+            resolvedTenantId = arrRows[0]?.tenant_id || null;
+        }
+
+        if (!resolvedTenantId) {
+            const [defaultTenant] = await connection.query(
+                "SELECT id FROM communes WHERE statut = 'ACTIVE' ORDER BY id ASC LIMIT 1"
+            );
+            resolvedTenantId = defaultTenant[0]?.id || 1;
+        }
+
         const salt = await bcrypt.genSalt(10);
         const passwordHash = await bcrypt.hash(userPassword, salt);
 
-        // Insertion dans la table entites
-        const [result] = await db.query(
-            `INSERT INTO entites (nom, prenom, email, password_hash, telephone, adresse, type_entite, arrondissement_id, created_at) 
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-            [nom || '', prenom || '', email, passwordHash, telephone || '', adresse || '', 'COMMERCANT', arrondissement_id || 1]
+        await connection.beginTransaction();
+
+        const [userResult] = await connection.query(
+            `INSERT INTO users (nom, prenom, email, password_hash, telephone, adresse, statut, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', NOW())`,
+            [nom || '', prenom || '', normalizedEmail, passwordHash, telephone || null, adresse || null]
+        );
+        const newUserId = userResult.insertId;
+
+        await connection.query(
+            `INSERT INTO tenant_memberships (user_id, tenant_id, role, arrondissement_id, statut, created_at)
+             VALUES (?, ?, 'COMMERCANT', ?, 'ACTIVE', NOW())`,
+            [newUserId, resolvedTenantId, resolvedArrondissementId]
         );
 
-        const newUserId = result.insertId;
-
-        // Insertion dans roles_geolocalises pour le rôle initial (Harmonisé sur SUPER_ADMIN)
-        await db.query(
-            `INSERT INTO roles_geolocalises (utilisateur_id, role, arrondissement_id) VALUES (?, ?, ?)`,
-            [newUserId, 'COMMERCANT', arrondissement_id || 1]
-        );
+        await connection.commit();
 
         res.status(201).json({
             success: true,
             message: 'Compte créé avec succès !'
         });
-
     } catch (error) {
-        console.error('Erreur lors de l\'inscription :', error.message);
-        res.status(500).json({ success: false, message: 'Erreur serveur lors de l\'inscription' });
+        await connection.rollback();
+        console.error("Erreur lors de l'inscription :", error.message);
+        if (error.code === 'ER_DUP_ENTRY') {
+            return res.status(409).json({ success: false, message: 'Cet email est déjà utilisé.' });
+        }
+        res.status(500).json({ success: false, message: "Erreur serveur lors de l'inscription" });
+    } finally {
+        connection.release();
     }
 };
 
 exports.getProfile = async (req, res) => {
     try {
-        const [rows] = await db.query(
-            `SELECT e.id, e.nom, e.prenom, e.email, e.telephone, e.adresse,
-                    e.profile_photo_url,
-                    COALESCE(r.role, e.type_entite) AS role,
-                    COALESCE(r.arrondissement_id, e.arrondissement_id) AS arrondissement_id,
-                    a.nom AS arrondissement_nom
-             FROM entites e
-             LEFT JOIN roles_geolocalises r ON r.utilisateur_id = e.id
-             LEFT JOIN arrondissements a ON a.id = COALESCE(r.arrondissement_id, e.arrondissement_id)
-             WHERE e.id = ?`,
-            [req.user.id]
-        );
-        if (rows.length === 0) {
+        const profile = await fetchUserProfile(req.user.id, req.user.tenant_id);
+        if (!profile) {
             return res.status(404).json({ success: false, message: 'Profil introuvable.' });
         }
-        res.status(200).json({ success: true, data: rows[0] });
+        res.status(200).json({ success: true, data: profile });
     } catch (error) {
         console.error('Erreur chargement profil :', error.message);
         res.status(500).json({ success: false, message: 'Erreur lors du chargement du profil.' });
@@ -121,8 +209,7 @@ exports.updateProfile = async (req, res) => {
         }
 
         const [existingUsers] = await db.query(
-            `SELECT id FROM entites
-             WHERE email = ? AND id <> ?`,
+            'SELECT id FROM users WHERE email = ? AND id <> ?',
             [email, req.user.id]
         );
         if (existingUsers.length > 0) {
@@ -131,8 +218,7 @@ exports.updateProfile = async (req, res) => {
         }
 
         const [currentRows] = await db.query(
-            `SELECT nom, prenom, email, telephone, adresse, profile_photo_url FROM entites
-             WHERE id = ?`,
+            'SELECT nom, prenom, email, telephone, adresse, profile_photo_url FROM users WHERE id = ?',
             [req.user.id]
         );
         if (currentRows.length === 0) {
@@ -151,14 +237,14 @@ exports.updateProfile = async (req, res) => {
         try {
             await connection.beginTransaction();
             await connection.query(
-                `UPDATE entites
+                `UPDATE users
                  SET nom = ?, prenom = ?, email = ?, telephone = ?, adresse = ?, profile_photo_url = ?
                  WHERE id = ?`,
                 [nom, prenom, email, telephone || null, adresse || null, photoUrl, req.user.id]
             );
             await recordAgentAction(connection, req, {
                 action: 'PROFIL_AGENT_MODIFIE',
-                entityType: 'ENTITE',
+                entityType: 'USER',
                 entityId: req.user.id,
                 before: currentRows[0],
                 after: { nom, prenom, email, telephone: telephone || null, adresse: adresse || null, profile_photo_url: photoUrl }
@@ -176,22 +262,11 @@ exports.updateProfile = async (req, res) => {
             removeProfilePhoto(currentRows[0].profile_photo_url);
         }
 
-        const [updatedRows] = await db.query(
-            `SELECT e.id, e.nom, e.prenom, e.email, e.telephone, e.adresse,
-                    e.profile_photo_url,
-                    COALESCE(r.role, e.type_entite) AS role,
-                    COALESCE(r.arrondissement_id, e.arrondissement_id) AS arrondissement_id,
-                    a.nom AS arrondissement_nom
-             FROM entites e
-             LEFT JOIN roles_geolocalises r ON r.utilisateur_id = e.id
-             LEFT JOIN arrondissements a ON a.id = COALESCE(r.arrondissement_id, e.arrondissement_id)
-             WHERE e.id = ?`,
-            [req.user.id]
-        );
+        const updatedProfile = await fetchUserProfile(req.user.id, req.user.tenant_id);
         res.status(200).json({
             success: true,
             message: 'Profil mis à jour avec succès.',
-            data: updatedRows[0]
+            data: updatedProfile
         });
     } catch (error) {
         if (uploadedPhotoPath && !profileUpdated) removeProfilePhoto(uploadedPhotoPath);
@@ -208,7 +283,7 @@ exports.updateProfile = async (req, res) => {
 // ==========================================
 exports.login = async (req, res) => {
     try {
-        const email = String(req.body.email || '').trim();
+        const email = String(req.body.email || '').trim().toLowerCase();
         const { password, tenant_slug: slug } = req.body;
 
         if (!email || !password) {
@@ -240,7 +315,7 @@ exports.login = async (req, res) => {
         const membership = matches[0];
         const { accessToken, refreshToken } = session.signTokens(user, membership);
         await session.storeRefreshToken(membership.id, refreshToken);
-        await db.query('UPDATE entites SET is_online = 1, last_seen = NOW() WHERE id = ?', [user.id]);
+        await touchPresence(user.id, true);
 
         const role = session.apiRole(membership.role);
         res.status(200).json({
@@ -253,7 +328,7 @@ exports.login = async (req, res) => {
                 nom: user.nom,
                 prenom: user.prenom,
                 email: user.email,
-                type_entite: user.type_entite,
+                type_entite: legacyEntityTypeFromRole(membership.role),
                 profile_photo_url: user.profile_photo_url || null,
                 role,
                 arrondissement_id: membership.arrondissement_id,
@@ -261,7 +336,6 @@ exports.login = async (req, res) => {
                 commune: membership.nom
             }
         });
-
     } catch (error) {
         console.error('Erreur lors de la connexion :', error.message);
         res.status(500).json({ success: false, message: 'Erreur serveur' });
@@ -289,12 +363,11 @@ exports.refresh = async (req, res) => {
         }
 
         const tokens = session.signTokens({ id: decoded.id, email: decoded.email }, membership);
-        // Remplace l'empreinte seulement si le jeton présenté est encore le bon.
         const rotated = await session.rotateRefreshToken(membership.id, refreshToken, tokens.refreshToken);
         if (!rotated) {
             return res.status(401).json({ success: false, message: 'Jeton de renouvellement révoqué.' });
         }
-        await db.query('UPDATE entites SET is_online = 1, last_seen = NOW() WHERE id = ?', [decoded.id]);
+        await touchPresence(decoded.id, true);
 
         return res.status(200).json({ success: true, ...tokens });
     } catch (error) {
@@ -305,10 +378,7 @@ exports.refresh = async (req, res) => {
 
 exports.heartbeat = async (req, res) => {
     try {
-        await db.query(
-            'UPDATE entites SET is_online = 1, last_seen = NOW() WHERE id = ?',
-            [req.user.id]
-        );
+        await touchPresence(req.user.id, true);
         return res.status(200).json({ success: true });
     } catch (error) {
         console.error('Erreur lors de la mise à jour de la présence :', error.message);
@@ -332,7 +402,7 @@ exports.logout = async (req, res) => {
 
     try {
         if (await session.revokeRefreshToken(refreshToken)) {
-            await db.query('UPDATE entites SET is_online = 0, last_seen = NOW() WHERE id = ?', [decoded.id]);
+            await touchPresence(decoded.id, false);
         }
         return res.status(200).json({ success: true });
     } catch (error) {

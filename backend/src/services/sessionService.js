@@ -17,11 +17,10 @@ const MEMBERSHIP_SELECT = `
 
 async function findUserByEmail(email) {
     const [rows] = await db.query(
-        `SELECT u.id, u.email, u.password_hash, u.nom, u.prenom, u.profile_photo_url,
-                u.statut, e.type_entite
-         FROM users u
-         LEFT JOIN entites e ON e.id = u.id
-         WHERE u.email = ?`,
+        `SELECT id, email, password_hash, legacy_entite_id, nom, prenom,
+                telephone, adresse, profile_photo_url, statut
+         FROM users
+         WHERE email = ?`,
         [email]
     );
     return rows[0] || null;
@@ -58,8 +57,10 @@ function signTokens(user, membership) {
 }
 
 async function storeRefreshToken(membershipId, token) {
-    await db.query('UPDATE tenant_memberships SET refresh_token_hash = ? WHERE id = ?',
-        [hashToken(token), membershipId]);
+    await db.query(
+        'UPDATE tenant_memberships SET refresh_token_hash = ? WHERE id = ?',
+        [hashToken(token), membershipId]
+    );
 }
 
 async function rotateRefreshToken(membershipId, oldToken, newToken) {

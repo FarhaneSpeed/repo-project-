@@ -12,11 +12,13 @@ const INVOICE_SELECT = `SELECT f.id, f.numero, f.bail_id, f.commercant_id, f.typ
         f.libelle, f.montant, f.periode_debut, f.periode_fin, f.date_limite,
         f.statut, f.quittance_pdf_path, f.created_at,
         e.nom AS commercant_nom, e.prenom AS commercant_prenom,
-        e.email AS commercant_email, e.nom_commercial,
+        e.email AS commercant_email, NULL AS commercant_enseigne,
         b.reference_bail, l.nom AS local_nom, l.arrondissement_id,
-        a.nom AS arrondissement_nom, p.stripe_payment_intent_id, p.paye_le
+           a.nom AS arrondissement_nom, p.stripe_payment_intent_id, p.paye_le,
+           c.nom AS commune_nom
     FROM avis_echeance f
-    JOIN entites e ON e.id = f.commercant_id
+    JOIN communes c ON c.id = f.tenant_id
+    JOIN users e ON e.id = f.commercant_id
     JOIN baux b ON b.id = f.bail_id
     LEFT JOIN locaux_municipaux l ON l.id = b.local_id
     LEFT JOIN arrondissements a ON a.id = l.arrondissement_id
@@ -26,7 +28,7 @@ function withDisplayStatus(invoice) {
     return { ...invoice, statut_affiche: getInvoiceStatus(invoice) };
 }
 
-async function loadAdminInvoices(queryParams = {}) {
+async function loadAdminInvoices(tenantId, queryParams = {}) {
     const { statut, arrondissement_id } = queryParams;
     if (statut && !['PAYE', 'EN_ATTENTE', 'EN_RETARD'].includes(statut)) {
         const error = new Error('Filtre de statut invalide.');
@@ -38,8 +40,8 @@ async function loadAdminInvoices(queryParams = {}) {
         error.statusCode = 400;
         throw error;
     }
-    const params = [];
-    let query = `${INVOICE_SELECT} WHERE 1 = 1`;
+    const params = [tenantId];
+    let query = `${INVOICE_SELECT} WHERE f.tenant_id = ?`;
     if (arrondissement_id) {
         query += ' AND l.arrondissement_id = ?';
         params.push(Number(arrondissement_id));
@@ -63,7 +65,7 @@ async function markCheckoutPaid(session) {
     try {
         await connection.beginTransaction();
         const [invoices] = await connection.query(
-            'SELECT id, montant FROM avis_echeance WHERE id = ? FOR UPDATE',
+            'SELECT id, tenant_id, montant FROM avis_echeance WHERE id = ? FOR UPDATE',
             [invoiceId]
         );
         if (!invoices.length) {
@@ -77,8 +79,8 @@ async function markCheckoutPaid(session) {
 
         await connection.query(
             `INSERT INTO paiements_en_ligne
-                (facture_id, stripe_session_id, stripe_payment_intent_id, montant, devise, statut, paye_le)
-             VALUES (?, ?, ?, ?, 'XAF', 'PAYE', NOW())
+                (tenant_id, facture_id, stripe_session_id, stripe_payment_intent_id, montant, devise, statut, paye_le)
+             VALUES (?, ?, ?, ?, ?, 'XAF', 'PAYE', NOW())
              ON DUPLICATE KEY UPDATE
                 stripe_session_id = VALUES(stripe_session_id),
                 stripe_payment_intent_id = VALUES(stripe_payment_intent_id),
@@ -87,6 +89,7 @@ async function markCheckoutPaid(session) {
                 statut = 'PAYE',
                 paye_le = COALESCE(paye_le, NOW())`,
             [
+                invoices[0].tenant_id,
                 invoiceId,
                 session.id,
                 typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id || null,
@@ -119,8 +122,9 @@ async function markCheckoutPaid(session) {
 exports.getMerchantInvoices = async (req, res) => {
     try {
         const [rows] = await db.query(
-            `${INVOICE_SELECT} WHERE f.commercant_id = ? ORDER BY f.date_limite DESC, f.id DESC`,
-            [req.user.id]
+            `${INVOICE_SELECT} WHERE f.commercant_id = ? AND f.tenant_id = ?
+             ORDER BY f.date_limite DESC, f.id DESC`,
+            [req.user.id, req.user.tenant_id]
         );
         return res.status(200).json({ success: true, data: rows.map(withDisplayStatus) });
     } catch (error) {
@@ -131,7 +135,7 @@ exports.getMerchantInvoices = async (req, res) => {
 
 exports.getAdminInvoices = async (req, res) => {
     try {
-        const invoices = await loadAdminInvoices(req.query);
+        const invoices = await loadAdminInvoices(req.user.tenant_id, req.query);
         return res.status(200).json({ success: true, data: invoices });
     } catch (error) {
         if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
@@ -157,9 +161,9 @@ exports.createInvoice = async (req, res) => {
         const [leases] = await connection.query(
             `SELECT b.id, b.commercant_id, b.loyer_mensuel
              FROM baux b
-             WHERE b.id = ? AND b.statut = 'ACTIF'
+             WHERE b.id = ? AND b.tenant_id = ? AND b.statut = 'ACTIF'
              FOR UPDATE`,
-            [leaseId]
+            [leaseId, req.user.tenant_id]
         );
         if (!leases.length) {
             await connection.rollback();
@@ -175,11 +179,11 @@ exports.createInvoice = async (req, res) => {
 
         const [result] = await connection.query(
             `INSERT INTO avis_echeance
-                (bail_id, commercant_id, type_facture, libelle, montant,
+                (tenant_id, bail_id, commercant_id, type_facture, libelle, montant,
                  periode_debut, periode_fin, date_limite, emis_par)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
-                leaseId, leases[0].commercant_id, type, label, amount,
+                req.user.tenant_id, leaseId, leases[0].commercant_id, type, label, amount,
                 periodStart, periodEnd, dueDate, req.user.id
             ]
         );
@@ -208,7 +212,7 @@ exports.createInvoice = async (req, res) => {
 
 exports.exportInvoicesCsv = async (req, res) => {
     try {
-        const invoices = await loadAdminInvoices(req.query);
+        const invoices = await loadAdminInvoices(req.user.tenant_id, req.query);
         const date = new Date().toISOString().slice(0, 10);
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="paiements-municipaux-${date}.csv"`);
@@ -234,9 +238,9 @@ exports.createCheckoutSession = async (req, res) => {
         const [invoices] = await connection.query(
             `SELECT id, numero, libelle, montant, statut
              FROM avis_echeance
-             WHERE id = ? AND commercant_id = ?
+             WHERE id = ? AND commercant_id = ? AND tenant_id = ?
              FOR UPDATE`,
-            [invoiceId, req.user.id]
+            [invoiceId, req.user.id, req.user.tenant_id]
         );
         if (!invoices.length) {
             await connection.rollback();
@@ -295,14 +299,14 @@ exports.createCheckoutSession = async (req, res) => {
         }, { idempotencyKey: `invoice-${invoiceId}-${Date.now()}` });
 
         await connection.query(
-            `INSERT INTO paiements_en_ligne (facture_id, stripe_session_id, montant, devise, statut)
-             VALUES (?, ?, ?, 'XAF', 'EN_ATTENTE')
+            `INSERT INTO paiements_en_ligne (tenant_id, facture_id, stripe_session_id, montant, devise, statut)
+             VALUES (?, ?, ?, ?, 'XAF', 'EN_ATTENTE')
              ON DUPLICATE KEY UPDATE
                 stripe_session_id = VALUES(stripe_session_id),
                 montant = VALUES(montant),
                 devise = 'XAF',
                 statut = IF(statut = 'PAYE', statut, 'EN_ATTENTE')`,
-            [invoiceId, session.id, invoices[0].montant]
+            [req.user.tenant_id, invoiceId, session.id, invoices[0].montant]
         );
         await connection.commit();
         return res.status(200).json({ success: true, url: session.url });
@@ -323,8 +327,8 @@ exports.downloadReceipt = async (req, res) => {
     try {
         const [invoices] = await db.query(
             `${INVOICE_SELECT}
-             WHERE f.id = ? AND f.commercant_id = ? AND f.statut = 'PAYE'`,
-            [invoiceId, req.user.id]
+             WHERE f.id = ? AND f.commercant_id = ? AND f.tenant_id = ? AND f.statut = 'PAYE'`,
+            [invoiceId, req.user.id, req.user.tenant_id]
         );
         if (!invoices.length) {
             return res.status(404).json({ success: false, message: 'La quittance n’est pas encore disponible.' });

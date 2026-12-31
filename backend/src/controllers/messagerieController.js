@@ -5,16 +5,25 @@ const path = require('path');
 const PRIVATE_UPLOADS_DIR = path.join(__dirname, '../../private_uploads');
 const MESSAGE_TYPES = new Set(['MESSAGE', 'RAPPEL', 'DOCUMENT']);
 
-async function addAttachments(messages) {
+function resolveTenantId(req) {
+    const raw = req.tenant?.id ?? req.user?.tenant_id;
+    const tenantId = Number(raw);
+    if (!Number.isInteger(tenantId) || tenantId <= 0) {
+        return null;
+    }
+    return tenantId;
+}
+
+async function addAttachments(messages, tenantId) {
     if (messages.length === 0) return messages;
     const ids = messages.map((message) => message.id);
     const placeholders = ids.map(() => '?').join(', ');
     const [attachments] = await db.query(
         `SELECT id, message_id, original_name, size_bytes
          FROM municipal_message_attachments
-         WHERE message_id IN (${placeholders})
+         WHERE tenant_id = ? AND message_id IN (${placeholders})
          ORDER BY id ASC`,
-        ids
+        [tenantId, ...ids]
     );
     const byMessage = new Map();
     attachments.forEach((attachment) => {
@@ -41,15 +50,23 @@ function removeUploadedFiles(files = []) {
     });
 }
 
-exports.getMerchantRecipients = async (_req, res) => {
+exports.getMerchantRecipients = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) {
+        return res.status(403).json({ success: false, message: 'Commune non vérifiée.' });
+    }
+
     try {
         const [rows] = await db.query(
-            `SELECT DISTINCT e.id, e.nom, e.prenom, e.email
-             FROM entites e
-             LEFT JOIN roles_geolocalises r ON r.utilisateur_id = e.id
-             WHERE e.archived_at IS NULL
-               AND (UPPER(e.type_entite) = 'COMMERCANT' OR UPPER(r.role) = 'COMMERCANT')
-             ORDER BY e.nom ASC, e.prenom ASC, e.id ASC`
+            `SELECT DISTINCT u.id, u.nom, u.prenom, u.email
+             FROM users u
+             INNER JOIN tenant_memberships tm ON tm.user_id = u.id
+             WHERE tm.tenant_id = ?
+               AND tm.statut = 'ACTIVE'
+               AND u.statut = 'ACTIVE'
+               AND UPPER(tm.role) = 'COMMERCANT'
+             ORDER BY u.nom ASC, u.prenom ASC, u.id ASC`,
+            [tenantId]
         );
         res.status(200).json({ success: true, data: rows });
     } catch (error) {
@@ -59,19 +76,25 @@ exports.getMerchantRecipients = async (_req, res) => {
 };
 
 exports.getAdminMessages = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) {
+        return res.status(403).json({ success: false, message: 'Commune non vérifiée.' });
+    }
+
     try {
         const [rows] = await db.query(
             `SELECT m.id, m.bail_id, m.title, m.body, m.message_type, m.created_at,
                     COUNT(r.recipient_id) AS recipient_count,
                     COUNT(r.read_at) AS read_count
              FROM municipal_messages m
-             LEFT JOIN municipal_message_recipients r ON r.message_id = m.id
-             WHERE m.sender_id = ?
+             LEFT JOIN municipal_message_recipients r
+                    ON r.message_id = m.id AND r.tenant_id = m.tenant_id
+             WHERE m.tenant_id = ? AND m.sender_id = ?
              GROUP BY m.id
              ORDER BY m.created_at DESC, m.id DESC`,
-            [req.user.id]
+            [tenantId, req.user.id]
         );
-        res.status(200).json({ success: true, data: await addAttachments(rows) });
+        res.status(200).json({ success: true, data: await addAttachments(rows, tenantId) });
     } catch (error) {
         console.error('Erreur chargement des messages envoyés :', error.message);
         res.status(500).json({ success: false, message: 'Erreur lors du chargement des messages envoyés.' });
@@ -79,13 +102,19 @@ exports.getAdminMessages = async (req, res) => {
 };
 
 exports.getAdminUnreadCount = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) {
+        return res.status(403).json({ success: false, message: 'Commune non vérifiée.' });
+    }
+
     try {
         const [rows] = await db.query(
             `SELECT COUNT(*) AS unread_count
              FROM municipal_message_recipients r
-             INNER JOIN municipal_messages m ON m.id = r.message_id
-             WHERE m.sender_id = ? AND r.read_at IS NULL`,
-            [req.user.id]
+             INNER JOIN municipal_messages m
+                     ON m.id = r.message_id AND m.tenant_id = r.tenant_id
+             WHERE m.tenant_id = ? AND m.sender_id = ? AND r.read_at IS NULL`,
+            [tenantId, req.user.id]
         );
         return res.status(200).json({ success: true, unreadCount: Number(rows[0]?.unread_count || 0) });
     } catch (error) {
@@ -95,7 +124,13 @@ exports.getAdminUnreadCount = async (req, res) => {
 };
 
 exports.sendMessage = async (req, res) => {
+    const tenantId = resolveTenantId(req);
     const files = req.files || [];
+    if (!tenantId) {
+        removeUploadedFiles(files);
+        return res.status(403).json({ success: false, message: 'Commune non vérifiée.' });
+    }
+
     let connection;
     let transactionStarted = false;
 
@@ -131,13 +166,15 @@ exports.sendMessage = async (req, res) => {
                 return res.status(400).json({ success: false, message: 'Destinataire invalide.' });
             }
             const [rows] = await connection.query(
-                `SELECT DISTINCT e.id
-                 FROM entites e
-                 LEFT JOIN roles_geolocalises r ON r.utilisateur_id = e.id
-                 WHERE e.id = ?
-                   AND e.archived_at IS NULL
-                   AND (UPPER(e.type_entite) = 'COMMERCANT' OR UPPER(r.role) = 'COMMERCANT')`,
-                [Number(recipientId)]
+                `SELECT DISTINCT u.id
+                 FROM users u
+                 INNER JOIN tenant_memberships tm ON tm.user_id = u.id
+                 WHERE u.id = ?
+                   AND tm.tenant_id = ?
+                   AND tm.statut = 'ACTIVE'
+                   AND u.statut = 'ACTIVE'
+                   AND UPPER(tm.role) = 'COMMERCANT'`,
+                [Number(recipientId), tenantId]
             );
             recipients = rows;
             if (recipients.length === 0) {
@@ -148,11 +185,15 @@ exports.sendMessage = async (req, res) => {
             }
         } else {
             const [rows] = await connection.query(
-                `SELECT DISTINCT e.id
-                 FROM entites e
-                 LEFT JOIN roles_geolocalises r ON r.utilisateur_id = e.id
-                 WHERE e.archived_at IS NULL
-                   AND (UPPER(e.type_entite) = 'COMMERCANT' OR UPPER(r.role) = 'COMMERCANT')`
+                `SELECT DISTINCT u.id
+                 FROM users u
+                 INNER JOIN tenant_memberships tm ON tm.user_id = u.id
+                 WHERE tm.tenant_id = ?
+                   AND tm.statut = 'ACTIVE'
+                   AND u.statut = 'ACTIVE'
+                   AND UPPER(tm.role) = 'COMMERCANT'`
+                ,
+                [tenantId]
             );
             recipients = rows;
         }
@@ -165,19 +206,20 @@ exports.sendMessage = async (req, res) => {
         }
 
         const [messageResult] = await connection.query(
-            `INSERT INTO municipal_messages (sender_id, title, body, message_type, created_at)
-             VALUES (?, ?, ?, ?, NOW())`,
-            [req.user.id, title, body, messageType]
+            `INSERT INTO municipal_messages (tenant_id, sender_id, title, body, message_type, created_at)
+             VALUES (?, ?, ?, ?, ?, NOW())`,
+            [tenantId, req.user.id, title, body, messageType]
         );
         const messageId = messageResult.insertId;
-        const recipientValues = recipients.map((recipient) => [messageId, recipient.id]);
+        const recipientValues = recipients.map((recipient) => [tenantId, messageId, recipient.id]);
         await connection.query(
-            'INSERT INTO municipal_message_recipients (message_id, recipient_id) VALUES ?',
+            'INSERT INTO municipal_message_recipients (tenant_id, message_id, recipient_id) VALUES ?',
             [recipientValues]
         );
 
         if (files.length > 0) {
             const attachmentValues = files.map((file) => [
+                tenantId,
                 messageId,
                 path.basename(file.originalname).replace(/[\r\n"]/g, '_').slice(0, 255),
                 file.filename,
@@ -186,7 +228,7 @@ exports.sendMessage = async (req, res) => {
             ]);
             await connection.query(
                 `INSERT INTO municipal_message_attachments
-                 (message_id, original_name, stored_name, mime_type, size_bytes)
+                 (tenant_id, message_id, original_name, stored_name, mime_type, size_bytes)
                  VALUES ?`,
                 [attachmentValues]
             );
@@ -216,6 +258,11 @@ exports.sendMessage = async (req, res) => {
 };
 
 exports.getMerchantMessages = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) {
+        return res.status(403).json({ success: false, message: 'Commune non vérifiée.' });
+    }
+
     try {
         const [rows] = await db.query(
             `SELECT m.id, m.bail_id, m.title, m.body, m.message_type, m.created_at, r.read_at,
@@ -223,14 +270,16 @@ exports.getMerchantMessages = async (req, res) => {
                     b.statut AS bail_statut, b.motif_resiliation AS bail_motif_resiliation,
                     sender.nom AS sender_nom, sender.prenom AS sender_prenom
              FROM municipal_message_recipients r
-             INNER JOIN municipal_messages m ON m.id = r.message_id
-             LEFT JOIN baux b ON b.id = m.bail_id
-             INNER JOIN entites sender ON sender.id = m.sender_id
-             WHERE r.recipient_id = ?
+             INNER JOIN municipal_messages m
+                     ON m.id = r.message_id AND m.tenant_id = r.tenant_id
+             LEFT JOIN baux b
+                    ON b.id = m.bail_id AND b.tenant_id = m.tenant_id
+             INNER JOIN users sender ON sender.id = m.sender_id
+             WHERE r.tenant_id = ? AND r.recipient_id = ?
              ORDER BY m.created_at DESC, m.id DESC`,
-            [req.user.id]
+            [tenantId, req.user.id]
         );
-        res.status(200).json({ success: true, data: await addAttachments(rows) });
+        res.status(200).json({ success: true, data: await addAttachments(rows, tenantId) });
     } catch (error) {
         console.error('Erreur chargement de la boîte de réception :', error.message);
         res.status(500).json({ success: false, message: 'Erreur lors du chargement de votre boîte de réception.' });
@@ -238,12 +287,17 @@ exports.getMerchantMessages = async (req, res) => {
 };
 
 exports.getMerchantUnreadCount = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) {
+        return res.status(403).json({ success: false, message: 'Commune non vérifiée.' });
+    }
+
     try {
         const [rows] = await db.query(
             `SELECT COUNT(*) AS unread_count
              FROM municipal_message_recipients
-             WHERE recipient_id = ? AND read_at IS NULL`,
-            [req.user.id]
+             WHERE tenant_id = ? AND recipient_id = ? AND read_at IS NULL`,
+            [tenantId, req.user.id]
         );
         return res.status(200).json({ success: true, unreadCount: Number(rows[0]?.unread_count || 0) });
     } catch (error) {
@@ -253,17 +307,22 @@ exports.getMerchantUnreadCount = async (req, res) => {
 };
 
 exports.markMerchantMessageAsRead = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) {
+        return res.status(403).json({ success: false, message: 'Commune non vérifiée.' });
+    }
+
     try {
         const [result] = await db.query(
             `UPDATE municipal_message_recipients
              SET read_at = COALESCE(read_at, NOW())
-             WHERE message_id = ? AND recipient_id = ?`,
-            [req.params.id, req.user.id]
+             WHERE tenant_id = ? AND message_id = ? AND recipient_id = ?`,
+            [tenantId, req.params.id, req.user.id]
         );
         if (result.affectedRows === 0) {
             const [rows] = await db.query(
-                'SELECT read_at FROM municipal_message_recipients WHERE message_id = ? AND recipient_id = ?',
-                [req.params.id, req.user.id]
+                'SELECT read_at FROM municipal_message_recipients WHERE tenant_id = ? AND message_id = ? AND recipient_id = ?',
+                [tenantId, req.params.id, req.user.id]
             );
             if (rows.length === 0) {
                 return res.status(404).json({ success: false, message: 'Message introuvable dans votre boîte de réception.' });
@@ -277,24 +336,31 @@ exports.markMerchantMessageAsRead = async (req, res) => {
 };
 
 exports.downloadAttachment = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) {
+        return res.status(403).json({ success: false, message: 'Commune non vérifiée.' });
+    }
+
     try {
         const [rows] = await db.query(
             `SELECT a.stored_name, a.original_name, a.mime_type
              FROM municipal_message_attachments a
-             INNER JOIN municipal_messages m ON m.id = a.message_id
+             INNER JOIN municipal_messages m
+                     ON m.id = a.message_id AND m.tenant_id = a.tenant_id
              LEFT JOIN municipal_message_recipients r
-                    ON r.message_id = m.id AND r.recipient_id = ?
-             WHERE a.id = ? AND (r.recipient_id IS NOT NULL OR m.sender_id = ?)
+                    ON r.message_id = m.id AND r.tenant_id = m.tenant_id AND r.recipient_id = ?
+             WHERE a.tenant_id = ? AND a.id = ? AND (r.recipient_id IS NOT NULL OR m.sender_id = ?)
              LIMIT 1`,
-            [req.user.id, req.params.id, req.user.id]
+            [req.user.id, tenantId, req.params.id, req.user.id]
         );
         if (rows.length === 0) {
             return res.status(404).json({ success: false, message: 'Document introuvable ou accès non autorisé.' });
         }
 
         const attachment = rows[0];
-        const filePath = path.join(PRIVATE_UPLOADS_DIR, path.basename(attachment.stored_name));
-        if (!fs.existsSync(filePath)) {
+        const baseDir = path.resolve(PRIVATE_UPLOADS_DIR);
+        const filePath = path.resolve(baseDir, path.basename(attachment.stored_name));
+        if (!filePath.startsWith(`${baseDir}${path.sep}`) || !fs.existsSync(filePath)) {
             return res.status(404).json({ success: false, message: 'Le fichier demandé est indisponible.' });
         }
         res.download(filePath, attachment.original_name, (error) => {

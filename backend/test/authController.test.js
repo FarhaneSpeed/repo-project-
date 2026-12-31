@@ -34,7 +34,7 @@ test('login rejects the legacy test credential without rewriting the stored pass
 
     db.query = async (sql) => {
         queries.push(sql);
-        if (sql.includes('FROM users u')) {
+        if (sql.includes('FROM users')) {
             return [[{
                 id: 1,
                 email: 'superadmin@mairie.ga',

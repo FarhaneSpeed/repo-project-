@@ -38,7 +38,7 @@ exports.getAllBaux = async (req, res) => {
                 e.prenom AS commercant_prenom,
                 e.email AS commercant_email,
                 e.telephone AS commercant_telephone,
-                e.nom_commercial AS commercant_enseigne,
+                NULL AS commercant_enseigne,
                 admin_signer.nom AS admin_signature_nom,
                 admin_signer.prenom AS admin_signature_prenom,
                 l.nom AS local_nom,
@@ -47,8 +47,8 @@ exports.getAllBaux = async (req, res) => {
                 l.arrondissement_id AS arrondissement_id,
                 a.nom AS arrondissement_nom
             FROM baux b
-            LEFT JOIN entites e ON b.commercant_id = e.id
-            LEFT JOIN entites admin_signer ON b.signature_admin_par = admin_signer.id
+            LEFT JOIN users e ON b.commercant_id = e.id
+            LEFT JOIN users admin_signer ON b.signature_admin_par = admin_signer.id
             LEFT JOIN locaux_municipaux l ON b.local_id = l.id
             LEFT JOIN arrondissements a ON l.arrondissement_id = a.id
             WHERE b.tenant_id = ?
@@ -295,9 +295,9 @@ exports.createBail = async (req, res) => {
         }
 
         const [merchants] = await connection.query(
-            `SELECT e.id FROM entites e
-             JOIN tenant_memberships m ON m.user_id = e.id
-             WHERE e.id = ? AND e.archived_at IS NULL AND m.tenant_id = ?
+            `SELECT u.id FROM users u
+             JOIN tenant_memberships m ON m.user_id = u.id
+             WHERE u.id = ? AND u.statut = 'ACTIVE' AND m.tenant_id = ?
                AND m.role = 'COMMERCANT' AND m.statut = 'ACTIVE' FOR UPDATE`,
             [commercant_id, req.user.tenant_id]
         );

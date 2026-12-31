@@ -29,25 +29,74 @@ function deleteStoredFile(directory, storedPath, allowStoredFilename = false) {
     }
 }
 
-// 1. Récupérer tous les utilisateurs / entités
+function getTenantId(req) {
+    const tenantId = Number(req.user?.tenant_id);
+    return Number.isInteger(tenantId) && tenantId > 0 ? tenantId : null;
+}
+
+function toApiRole(role) {
+    const upper = String(role || '').toUpperCase();
+    return upper === 'TENANT_ADMIN' ? 'SUPER_ADMIN' : upper;
+}
+
+function toDbRole(roleOrType) {
+    const upper = String(roleOrType || '').toUpperCase();
+    if (upper === 'SUPER_ADMIN' || upper === 'TENANT_ADMIN') return 'TENANT_ADMIN';
+    if (upper === 'AGENT_MUNICIPAL') return 'AGENT_MUNICIPAL';
+    return 'COMMERCANT';
+}
+
+function toLegacyTypeEntite(role) {
+    const upper = String(role || '').toUpperCase();
+    return upper === 'COMMERCANT' ? 'COMMERCANT' : 'AGENT_MUNICIPAL';
+}
+
+async function resolveArrondissementInTenant(executor, arrondissementId, tenantId) {
+    if (!arrondissementId) return null;
+    const [rows] = await executor.query(
+        'SELECT id FROM arrondissements WHERE id = ? AND tenant_id = ? LIMIT 1',
+        [arrondissementId, tenantId]
+    );
+    return rows[0]?.id || null;
+}
+
+async function hasOtherActiveMemberships(executor, userId, excludeTenantId) {
+    const [rows] = await executor.query(
+        `SELECT id FROM tenant_memberships
+         WHERE user_id = ? AND tenant_id <> ? AND statut = 'ACTIVE'
+         LIMIT 1`,
+        [userId, excludeTenantId]
+    );
+    return rows.length > 0;
+}
+
+// 1. Récupérer tous les utilisateurs de la commune courante
 exports.getAllUsers = async (req, res) => {
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
+
     try {
         const [rows] = await db.query(`
-            SELECT u.id, u.nom, u.prenom, u.type_entite, u.archived_at, r.role, u.email, u.telephone, u.adresse,
-                   u.arrondissement_id, a.nom as arrondissement_nom, u.created_at,
+            SELECT u.id, u.nom, u.prenom,
+                   CASE WHEN m.role = 'COMMERCANT' THEN 'COMMERCANT' ELSE 'AGENT_MUNICIPAL' END AS type_entite,
+                   CASE WHEN m.statut = 'ARCHIVED' THEN u.updated_at ELSE NULL END AS archived_at,
+                   m.statut AS membership_statut,
+                   CASE WHEN m.role = 'TENANT_ADMIN' THEN 'SUPER_ADMIN' ELSE m.role END AS role,
+                   u.email, u.telephone, u.adresse, u.profile_photo_url,
+                   m.arrondissement_id, a.nom AS arrondissement_nom, u.created_at,
                    (SELECT COUNT(*) FROM baux b WHERE b.commercant_id = u.id) AS lease_count,
                    (SELECT COUNT(*) FROM baux b WHERE b.commercant_id = u.id AND b.statut IN ('ACTIF', 'EN_ATTENTE')) AS open_lease_count,
                    (SELECT COUNT(*) FROM baux b WHERE b.commercant_id = u.id AND b.statut IN ('RESILIE', 'EXPIRE')) AS closed_lease_count,
-                   CASE
-                       WHEN u.is_online = 1 AND u.last_seen >= (NOW() - INTERVAL 5 MINUTE) THEN 1
-                       ELSE 0
-                   END AS is_online,
-                   u.last_seen
-            FROM entites u
-            LEFT JOIN arrondissements a ON u.arrondissement_id = a.id
-            LEFT JOIN roles_geolocalises r ON r.utilisateur_id = u.id
+                   0 AS is_online,
+                   NULL AS last_seen
+            FROM tenant_memberships m
+            JOIN users u ON u.id = m.user_id
+            LEFT JOIN arrondissements a ON m.arrondissement_id = a.id
+            WHERE m.tenant_id = ?
             ORDER BY u.id ASC
-        `);
+        `, [tenantId]);
 
         res.status(200).json({
             success: true,
@@ -59,17 +108,28 @@ exports.getAllUsers = async (req, res) => {
     }
 };
 
-// 2. Récupérer un utilisateur par son ID
+// 2. Récupérer un utilisateur par son ID (dans la commune courante)
 exports.getUserById = async (req, res) => {
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
+
     try {
-        const { id } = req.params;
+        const userId = Number(req.params.id);
         const [rows] = await db.query(`
-            SELECT u.id, u.nom, u.prenom, u.type_entite, u.email, u.telephone, u.adresse, 
-                   u.arrondissement_id, a.nom as arrondissement_nom, u.created_at
-            FROM entites u
-            LEFT JOIN arrondissements a ON u.arrondissement_id = a.id
-            WHERE u.id = ?
-        `, [id]);
+            SELECT u.id, u.nom, u.prenom,
+                   CASE WHEN m.role = 'COMMERCANT' THEN 'COMMERCANT' ELSE 'AGENT_MUNICIPAL' END AS type_entite,
+                   CASE WHEN m.role = 'TENANT_ADMIN' THEN 'SUPER_ADMIN' ELSE m.role END AS role,
+                   m.statut AS membership_statut,
+                   u.email, u.telephone, u.adresse, u.profile_photo_url,
+                   m.arrondissement_id, a.nom AS arrondissement_nom, u.created_at
+            FROM tenant_memberships m
+            JOIN users u ON u.id = m.user_id
+            LEFT JOIN arrondissements a ON m.arrondissement_id = a.id
+            WHERE u.id = ? AND m.tenant_id = ?
+            LIMIT 1
+        `, [userId, tenantId]);
 
         if (rows.length === 0) {
             return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
@@ -80,15 +140,23 @@ exports.getUserById = async (req, res) => {
             data: rows[0]
         });
     } catch (error) {
-        console.error('Erreur lors de la récupération de l\'utilisateur :', error.message);
+        console.error("Erreur lors de la récupération de l'utilisateur :", error.message);
         res.status(500).json({ success: false, message: 'Erreur serveur' });
     }
 };
 
-// 3. Créer un utilisateur / entité (Réservé SUPER_ADMIN)
+// 3. Créer un utilisateur dans la commune courante (Réservé SUPER_ADMIN)
 exports.createUser = async (req, res) => {
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
+
+    const connection = await db.getConnection();
     try {
         const { nom, prenom, email, mot_de_passe, type_entite, telephone, adresse, arrondissement_id } = req.body;
+        const normalizedEmail = String(email || '').trim().toLowerCase();
+
         if (String(type_entite || '').toUpperCase() === 'AGENT_MUNICIPAL') {
             return res.status(400).json({
                 success: false,
@@ -96,45 +164,73 @@ exports.createUser = async (req, res) => {
             });
         }
 
-        if (!nom || !email || !mot_de_passe) {
+        if (!nom || !normalizedEmail || !mot_de_passe) {
             return res.status(400).json({ success: false, message: 'Les champs nom, email et mot_de_passe sont obligatoires.' });
         }
 
-        const [existing] = await db.query('SELECT id FROM entites WHERE email = ?', [email]);
-        if (existing.length > 0) {
-            return res.status(400).json({ success: false, message: 'Cet email est déjà utilisé.' });
+        const role = toDbRole(type_entite || 'COMMERCANT');
+        const arrId = arrondissement_id ? Number(arrondissement_id) : null;
+        if (arrId) {
+            const validArr = await resolveArrondissementInTenant(connection, arrId, tenantId);
+            if (!validArr) {
+                return res.status(400).json({ success: false, message: 'Arrondissement invalide pour cette commune.' });
+            }
         }
 
-        const salt = await bcrypt.genSalt(10);
-        const password_hash = await bcrypt.hash(mot_de_passe, salt);
+        await connection.beginTransaction();
 
-        const [result] = await db.query(
-            `INSERT INTO entites (nom, prenom, type_entite, email, telephone, adresse, password_hash, arrondissement_id) 
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-                nom,
-                prenom || '',
-                type_entite || 'COMMERCANT',
-                email,
-                telephone || null,
-                adresse || null,
-                password_hash,
-                arrondissement_id || null
-            ]
+        const [existing] = await connection.query('SELECT id FROM users WHERE email = ? LIMIT 1', [normalizedEmail]);
+        let userId = existing[0]?.id;
+
+        if (!userId) {
+            const passwordHash = await bcrypt.hash(mot_de_passe, 10);
+            const [result] = await connection.query(
+                `INSERT INTO users (nom, prenom, email, telephone, adresse, password_hash, statut, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', NOW())`,
+                [nom, prenom || '', normalizedEmail, telephone || null, adresse || null, passwordHash]
+            );
+            userId = result.insertId;
+        }
+
+        const [existingMembership] = await connection.query(
+            'SELECT id FROM tenant_memberships WHERE user_id = ? AND tenant_id = ? LIMIT 1',
+            [userId, tenantId]
+        );
+        if (existingMembership.length > 0) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: 'Cet email est déjà rattaché à cette commune.' });
+        }
+
+        await connection.query(
+            `INSERT INTO tenant_memberships (user_id, tenant_id, role, arrondissement_id, statut, created_at)
+             VALUES (?, ?, ?, ?, 'ACTIVE', NOW())`,
+            [userId, tenantId, role, arrId]
         );
 
+        await connection.commit();
         res.status(201).json({
             success: true,
             message: 'Utilisateur créé avec succès !',
-            data: { id: result.insertId, nom, email, type_entite }
+            data: { id: userId, nom, email: normalizedEmail, type_entite: toLegacyTypeEntite(role), role: toApiRole(role) }
         });
     } catch (error) {
-        console.error('Erreur lors de la création de l\'utilisateur :', error.message);
+        await connection.rollback();
+        console.error("Erreur lors de la création de l'utilisateur :", error.message);
+        if (error.code === 'ER_DUP_ENTRY') {
+            return res.status(409).json({ success: false, message: 'Cet email est déjà utilisé.' });
+        }
         res.status(500).json({ success: false, message: 'Erreur serveur' });
+    } finally {
+        connection.release();
     }
 };
 
 exports.createMunicipalAgent = async (req, res) => {
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
+
     const nom = String(req.body.nom || '').trim();
     const prenom = String(req.body.prenom || '').trim();
     const email = String(req.body.email || '').trim().toLowerCase();
@@ -147,7 +243,7 @@ exports.createMunicipalAgent = async (req, res) => {
         !Number.isInteger(arrondissementId)) {
         return res.status(400).json({
             success: false,
-            message: 'Le nom, l’email, un mot de passe de 8 caractères minimum et l’arrondissement sont obligatoires.'
+            message: "Le nom, l'email, un mot de passe de 8 caractères minimum et l'arrondissement sont obligatoires."
         });
     }
 
@@ -156,35 +252,38 @@ exports.createMunicipalAgent = async (req, res) => {
         connection = await db.getConnection();
         await connection.beginTransaction();
 
-        const [arrondissements] = await connection.query(
-            'SELECT id FROM arrondissements WHERE id = ?',
-            [arrondissementId]
-        );
-        if (!arrondissements.length) {
+        const validArr = await resolveArrondissementInTenant(connection, arrondissementId, tenantId);
+        if (!validArr) {
             await connection.rollback();
-            return res.status(400).json({ success: false, message: 'Arrondissement invalide.' });
+            return res.status(400).json({ success: false, message: 'Arrondissement invalide pour cette commune.' });
         }
 
-        const [existing] = await connection.query(
-            'SELECT id FROM entites WHERE email = ?',
-            [email]
-        );
-        if (existing.length) {
-            await connection.rollback();
-            return res.status(409).json({ success: false, message: 'Cet email est déjà utilisé.' });
+        const [existing] = await connection.query('SELECT id FROM users WHERE email = ? LIMIT 1', [email]);
+        let userId = existing[0]?.id;
+
+        if (!userId) {
+            const passwordHash = await bcrypt.hash(password, 10);
+            const [result] = await connection.query(
+                `INSERT INTO users (nom, prenom, email, telephone, adresse, password_hash, statut, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', NOW())`,
+                [nom, prenom, email, telephone || null, adresse || null, passwordHash]
+            );
+            userId = result.insertId;
         }
 
-        const passwordHash = await bcrypt.hash(password, 10);
-        const [result] = await connection.query(
-            `INSERT INTO entites
-             (nom, prenom, type_entite, email, telephone, adresse, password_hash, arrondissement_id)
-             VALUES (?, ?, 'AGENT_MUNICIPAL', ?, ?, ?, ?, ?)`,
-            [nom, prenom, email, telephone, adresse, passwordHash, arrondissementId]
+        const [existingMembership] = await connection.query(
+            'SELECT id FROM tenant_memberships WHERE user_id = ? AND tenant_id = ? LIMIT 1',
+            [userId, tenantId]
         );
+        if (existingMembership.length) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: 'Cet email est déjà utilisé dans cette commune.' });
+        }
+
         await connection.query(
-            `INSERT INTO roles_geolocalises (utilisateur_id, role, arrondissement_id)
-             VALUES (?, 'AGENT_MUNICIPAL', ?)`,
-            [result.insertId, arrondissementId]
+            `INSERT INTO tenant_memberships (user_id, tenant_id, role, arrondissement_id, statut, created_at)
+             VALUES (?, ?, 'AGENT_MUNICIPAL', ?, 'ACTIVE', NOW())`,
+            [userId, tenantId, arrondissementId]
         );
 
         await connection.commit();
@@ -192,7 +291,7 @@ exports.createMunicipalAgent = async (req, res) => {
             success: true,
             message: 'Compte agent municipal créé.',
             data: {
-                id: result.insertId,
+                id: userId,
                 nom,
                 prenom,
                 email,
@@ -206,13 +305,18 @@ exports.createMunicipalAgent = async (req, res) => {
         if (error.code === 'ER_DUP_ENTRY') {
             return res.status(409).json({ success: false, message: 'Cet email est déjà utilisé.' });
         }
-        return res.status(500).json({ success: false, message: 'Erreur serveur lors de la création de l’agent.' });
+        return res.status(500).json({ success: false, message: "Erreur serveur lors de la création de l'agent." });
     } finally {
         if (connection) connection.release();
     }
 };
 
 exports.updateMunicipalAgent = async (req, res) => {
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
+
     const agentId = Number(req.params.id);
     const nom = String(req.body.nom || '').trim();
     const prenom = String(req.body.prenom || '').trim();
@@ -223,7 +327,7 @@ exports.updateMunicipalAgent = async (req, res) => {
 
     if (!Number.isInteger(agentId) || agentId <= 0 ||
         !nom || !email || !Number.isInteger(arrondissementId)) {
-        return res.status(400).json({ success: false, message: 'Informations de l’agent invalides ou incomplètes.' });
+        return res.status(400).json({ success: false, message: "Informations de l'agent invalides ou incomplètes." });
     }
     if (Number(req.user.id) === agentId) {
         return res.status(409).json({ success: false, message: 'Vous ne pouvez pas modifier votre propre affectation.' });
@@ -235,28 +339,25 @@ exports.updateMunicipalAgent = async (req, res) => {
         await connection.beginTransaction();
 
         const [agents] = await connection.query(
-            `SELECT e.id, e.arrondissement_id, r.role
-             FROM entites e
-             JOIN roles_geolocalises r ON r.utilisateur_id = e.id
-             WHERE e.id = ? FOR UPDATE`,
-            [agentId]
+            `SELECT m.id, m.arrondissement_id, m.role
+             FROM tenant_memberships m
+             JOIN users u ON u.id = m.user_id
+             WHERE u.id = ? AND m.tenant_id = ? FOR UPDATE`,
+            [agentId, tenantId]
         );
         if (agents.length !== 1 || agents[0].role !== 'AGENT_MUNICIPAL') {
             await connection.rollback();
             return res.status(404).json({ success: false, message: 'Agent municipal introuvable.' });
         }
 
-        const [arrondissements] = await connection.query(
-            'SELECT id FROM arrondissements WHERE id = ?',
-            [arrondissementId]
-        );
-        if (!arrondissements.length) {
+        const validArr = await resolveArrondissementInTenant(connection, arrondissementId, tenantId);
+        if (!validArr) {
             await connection.rollback();
-            return res.status(400).json({ success: false, message: 'Arrondissement invalide.' });
+            return res.status(400).json({ success: false, message: 'Arrondissement invalide pour cette commune.' });
         }
 
         const [emailOwner] = await connection.query(
-            'SELECT id FROM entites WHERE email = ? AND id <> ?',
+            'SELECT id FROM users WHERE email = ? AND id <> ? LIMIT 1',
             [email, agentId]
         );
         if (emailOwner.length) {
@@ -265,42 +366,48 @@ exports.updateMunicipalAgent = async (req, res) => {
         }
 
         await connection.query(
-            `UPDATE entites
-             SET nom = ?, prenom = ?, email = ?, telephone = ?, adresse = ?, arrondissement_id = ?
+            `UPDATE users
+             SET nom = ?, prenom = ?, email = ?, telephone = ?, adresse = ?
              WHERE id = ?`,
-            [nom, prenom, email, telephone, adresse, arrondissementId, agentId]
+            [nom, prenom, email, telephone || null, adresse || null, agentId]
         );
+
         if (Number(agents[0].arrondissement_id) === arrondissementId) {
             await connection.query(
-                `UPDATE roles_geolocalises
+                `UPDATE tenant_memberships
                  SET arrondissement_id = ?
-                 WHERE utilisateur_id = ? AND role = 'AGENT_MUNICIPAL'`,
-                [arrondissementId, agentId]
+                 WHERE id = ?`,
+                [arrondissementId, agents[0].id]
             );
         } else {
             await connection.query(
-                `UPDATE roles_geolocalises
-                 SET arrondissement_id = ?, refresh_token = NULL
-                 WHERE utilisateur_id = ? AND role = 'AGENT_MUNICIPAL'`,
-                [arrondissementId, agentId]
+                `UPDATE tenant_memberships
+                 SET arrondissement_id = ?, refresh_token_hash = NULL
+                 WHERE id = ?`,
+                [arrondissementId, agents[0].id]
             );
         }
 
         await connection.commit();
-        return res.status(200).json({ success: true, message: 'Profil et arrondissement de l’agent mis à jour.' });
+        return res.status(200).json({ success: true, message: "Profil et arrondissement de l'agent mis à jour." });
     } catch (error) {
         if (connection) await connection.rollback();
         console.error('Erreur mise à jour agent municipal :', error.message);
         if (error.code === 'ER_DUP_ENTRY') {
             return res.status(409).json({ success: false, message: 'Cet email est déjà utilisé.' });
         }
-        return res.status(500).json({ success: false, message: 'Erreur serveur lors de la mise à jour de l’agent.' });
+        return res.status(500).json({ success: false, message: "Erreur serveur lors de la mise à jour de l'agent." });
     } finally {
         if (connection) connection.release();
     }
 };
 
 exports.deleteMunicipalAgent = async (req, res) => {
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
+
     const agentId = Number(req.params.id);
     if (!Number.isInteger(agentId) || agentId <= 0) {
         return res.status(400).json({ success: false, message: 'Identifiant agent invalide.' });
@@ -315,11 +422,10 @@ exports.deleteMunicipalAgent = async (req, res) => {
         await connection.beginTransaction();
 
         const [agents] = await connection.query(
-            `SELECT e.id, r.role
-             FROM entites e
-             JOIN roles_geolocalises r ON r.utilisateur_id = e.id
-             WHERE e.id = ? FOR UPDATE`,
-            [agentId]
+            `SELECT m.id, m.role
+             FROM tenant_memberships m
+             WHERE m.user_id = ? AND m.tenant_id = ? FOR UPDATE`,
+            [agentId, tenantId]
         );
         if (agents.length !== 1 || agents[0].role !== 'AGENT_MUNICIPAL') {
             await connection.rollback();
@@ -346,8 +452,13 @@ exports.deleteMunicipalAgent = async (req, res) => {
             });
         }
 
-        await connection.query('DELETE FROM roles_geolocalises WHERE utilisateur_id = ?', [agentId]);
-        await connection.query('DELETE FROM entites WHERE id = ?', [agentId]);
+        await connection.query('DELETE FROM tenant_memberships WHERE id = ?', [agents[0].id]);
+
+        const [remaining] = await connection.query('SELECT id FROM tenant_memberships WHERE user_id = ? LIMIT 1', [agentId]);
+        if (remaining.length === 0) {
+            await connection.query('DELETE FROM users WHERE id = ?', [agentId]);
+        }
+
         await connection.commit();
         return res.status(200).json({ success: true, message: 'Compte agent municipal supprimé.' });
     } catch (error) {
@@ -359,43 +470,82 @@ exports.deleteMunicipalAgent = async (req, res) => {
                 message: 'Suppression refusée : cet agent est rattaché à un dossier ou à une autre donnée historique.'
             });
         }
-        return res.status(500).json({ success: false, message: 'Erreur serveur lors de la suppression de l’agent.' });
+        return res.status(500).json({ success: false, message: "Erreur serveur lors de la suppression de l'agent." });
     } finally {
         if (connection) connection.release();
     }
 };
 
-// 4. Mettre à jour un utilisateur
+// 4. Mettre à jour un utilisateur dans la commune courante
 exports.updateUser = async (req, res) => {
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
+
+    const userId = Number(req.params.id);
+    const connection = await db.getConnection();
     try {
-        const { id } = req.params;
         const { nom, prenom, email, type_entite, telephone, adresse, arrondissement_id } = req.body;
+        const normalizedEmail = String(email || '').trim().toLowerCase();
+        const arrId = arrondissement_id ? Number(arrondissement_id) : null;
 
-        const [result] = await db.query(
-            `UPDATE entites 
-             SET nom = ?, prenom = ?, email = ?, type_entite = ?, telephone = ?, adresse = ?, arrondissement_id = ? 
-             WHERE id = ?`,
-            [nom, prenom, email, type_entite, telephone || null, adresse || null, arrondissement_id || null, id]
+        if (arrId) {
+            const validArr = await resolveArrondissementInTenant(connection, arrId, tenantId);
+            if (!validArr) {
+                return res.status(400).json({ success: false, message: 'Arrondissement invalide pour cette commune.' });
+            }
+        }
+
+        await connection.beginTransaction();
+
+        const [memberships] = await connection.query(
+            'SELECT id, role FROM tenant_memberships WHERE user_id = ? AND tenant_id = ? FOR UPDATE',
+            [userId, tenantId]
         );
-
-        if (result.affectedRows === 0) {
+        if (memberships.length === 0) {
+            await connection.rollback();
             return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
         }
 
+        await connection.query(
+            `UPDATE users
+             SET nom = ?, prenom = ?, email = ?, telephone = ?, adresse = ?
+             WHERE id = ?`,
+            [nom, prenom, normalizedEmail, telephone || null, adresse || null, userId]
+        );
+
+        const nextRole = type_entite ? toDbRole(type_entite) : memberships[0].role;
+        await connection.query(
+            'UPDATE tenant_memberships SET role = ?, arrondissement_id = ? WHERE id = ?',
+            [nextRole, arrId, memberships[0].id]
+        );
+
+        await connection.commit();
         res.status(200).json({
             success: true,
             message: 'Utilisateur mis à jour avec succès !'
         });
     } catch (error) {
-        console.error('Erreur lors de la mise à jour de l\'utilisateur :', error.message);
+        await connection.rollback();
+        console.error("Erreur lors de la mise à jour de l'utilisateur :", error.message);
+        if (error.code === 'ER_DUP_ENTRY') {
+            return res.status(409).json({ success: false, message: 'Cet email est déjà utilisé.' });
+        }
         res.status(500).json({ success: false, message: 'Erreur serveur' });
+    } finally {
+        connection.release();
     }
 };
 
-// 5. Supprimer un utilisateur
+// 5. Supprimer un utilisateur de la commune courante
 exports.deleteUser = async (req, res) => {
-    const userId = Number(req.params.id);
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
 
+    const userId = Number(req.params.id);
     if (!Number.isInteger(userId) || userId <= 0) {
         return res.status(400).json({ success: false, message: 'Identifiant utilisateur invalide.' });
     }
@@ -408,32 +558,24 @@ exports.deleteUser = async (req, res) => {
         connection = await db.getConnection();
         await connection.beginTransaction();
 
-        const [existing] = await connection.query(
-            'SELECT id, type_entite FROM entites WHERE id = ? FOR UPDATE',
-            [userId]
+        const [memberships] = await connection.query(
+            'SELECT id, role FROM tenant_memberships WHERE user_id = ? AND tenant_id = ? FOR UPDATE',
+            [userId, tenantId]
         );
-
-        if (!existing.length) {
+        if (!memberships.length) {
             await connection.rollback();
             return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
         }
 
-        const [roles] = await connection.query(
-            'SELECT role FROM roles_geolocalises WHERE utilisateur_id = ?',
-            [userId]
-        );
-        const isAgent = String(existing[0].type_entite || '').toUpperCase() === 'AGENT_MUNICIPAL' ||
-            roles.some((row) => String(row.role || '').toUpperCase() === 'AGENT_MUNICIPAL');
-        const isMerchant = String(existing[0].type_entite || '').toUpperCase() === 'COMMERCANT' ||
-            roles.some((row) => String(row.role || '').toUpperCase() === 'COMMERCANT');
-        if (isMerchant) {
+        const role = String(memberships[0].role || '').toUpperCase();
+        if (role === 'COMMERCANT') {
             await connection.rollback();
             return res.status(409).json({
                 success: false,
                 message: 'Un compte commerçant ne peut pas être supprimé définitivement. Archivez-le après la clôture de ses baux.'
             });
         }
-        if (isAgent) {
+        if (role === 'AGENT_MUNICIPAL') {
             await connection.rollback();
             return res.status(409).json({
                 success: false,
@@ -441,13 +583,15 @@ exports.deleteUser = async (req, res) => {
             });
         }
 
-        await connection.query('DELETE FROM roles_geolocalises WHERE utilisateur_id = ?', [userId]);
+        await connection.query('DELETE FROM tenant_memberships WHERE id = ?', [memberships[0].id]);
 
-        const [result] = await connection.query('DELETE FROM entites WHERE id = ?', [userId]);
-
-        if (result.affectedRows === 0) {
-            await connection.rollback();
-            return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
+        const [remaining] = await connection.query('SELECT id FROM tenant_memberships WHERE user_id = ? LIMIT 1', [userId]);
+        if (remaining.length === 0) {
+            const [result] = await connection.query('DELETE FROM users WHERE id = ?', [userId]);
+            if (result.affectedRows === 0) {
+                await connection.rollback();
+                return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
+            }
         }
 
         await connection.commit();
@@ -457,7 +601,7 @@ exports.deleteUser = async (req, res) => {
         });
     } catch (error) {
         if (connection) await connection.rollback();
-        console.error('Erreur lors de la suppression de l\'utilisateur :', error.message);
+        console.error("Erreur lors de la suppression de l'utilisateur :", error.message);
         if (error.code === 'ER_ROW_IS_REFERENCED_2') {
             return res.status(409).json({
                 success: false,
@@ -471,6 +615,11 @@ exports.deleteUser = async (req, res) => {
 };
 
 exports.archiveMerchant = async (req, res) => {
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
+
     const userId = Number(req.params.id);
     if (!Number.isInteger(userId) || userId <= 0) {
         return res.status(400).json({ success: false, message: 'Identifiant utilisateur invalide.' });
@@ -481,26 +630,24 @@ exports.archiveMerchant = async (req, res) => {
         connection = await db.getConnection();
         await connection.beginTransaction();
 
-        const [users] = await connection.query(
-            'SELECT id, type_entite, archived_at FROM entites WHERE id = ? FOR UPDATE',
-            [userId]
+        const [memberships] = await connection.query(
+            `SELECT m.id, m.role, m.statut, u.statut AS user_statut
+             FROM tenant_memberships m
+             JOIN users u ON u.id = m.user_id
+             WHERE u.id = ? AND m.tenant_id = ? FOR UPDATE`,
+            [userId, tenantId]
         );
-        if (!users.length) {
+        if (!memberships.length) {
             await connection.rollback();
             return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
         }
 
-        const [roles] = await connection.query(
-            'SELECT role FROM roles_geolocalises WHERE utilisateur_id = ?',
-            [userId]
-        );
-        const isMerchant = String(users[0].type_entite || '').toUpperCase() === 'COMMERCANT' ||
-            roles.some((row) => String(row.role || '').toUpperCase() === 'COMMERCANT');
-        if (!isMerchant) {
+        const membership = memberships[0];
+        if (String(membership.role || '').toUpperCase() !== 'COMMERCANT') {
             await connection.rollback();
             return res.status(400).json({ success: false, message: 'Seul un compte commerçant peut être archivé avec cette action.' });
         }
-        if (users[0].archived_at) {
+        if (membership.statut === 'ARCHIVED') {
             await connection.rollback();
             return res.status(200).json({ success: true, message: 'Ce compte commerçant est déjà archivé.' });
         }
@@ -509,10 +656,10 @@ exports.archiveMerchant = async (req, res) => {
             `SELECT id, reference_bail, local_id, statut, date_fin,
                     signature_admin, signature_commercant
              FROM baux
-             WHERE commercant_id = ? AND statut IN ('ACTIF', 'EN_ATTENTE')
+             WHERE commercant_id = ? AND tenant_id = ? AND statut IN ('ACTIF', 'EN_ATTENTE')
              ORDER BY date_fin ASC, id ASC
              FOR UPDATE`,
-            [userId]
+            [userId, tenantId]
         );
         const activeLeases = openLeases.filter((lease) => lease.statut === 'ACTIF');
         if (activeLeases.length > 0) {
@@ -538,14 +685,8 @@ exports.archiveMerchant = async (req, res) => {
         }
 
         for (const draft of unsignedDrafts) {
-            await connection.query(
-                'UPDATE municipal_messages SET bail_id = NULL WHERE bail_id = ?',
-                [draft.id]
-            );
-            await connection.query(
-                'DELETE FROM bail_expiry_alerts WHERE bail_id = ?',
-                [draft.id]
-            );
+            await connection.query('UPDATE municipal_messages SET bail_id = NULL WHERE bail_id = ?', [draft.id]);
+            await connection.query('DELETE FROM bail_expiry_alerts WHERE bail_id = ?', [draft.id]);
             await connection.query('DELETE FROM baux WHERE id = ?', [draft.id]);
             if (draft.local_id) {
                 const [otherOpenLeases] = await connection.query(
@@ -580,8 +721,11 @@ exports.archiveMerchant = async (req, res) => {
         const hasHistory = Object.values(history[0]).some((count) => Number(count) > 0);
 
         if (!hasHistory) {
-            await connection.query('DELETE FROM roles_geolocalises WHERE utilisateur_id = ?', [userId]);
-            await connection.query('DELETE FROM entites WHERE id = ?', [userId]);
+            await connection.query('DELETE FROM tenant_memberships WHERE id = ?', [membership.id]);
+            const [remaining] = await connection.query('SELECT id FROM tenant_memberships WHERE user_id = ? LIMIT 1', [userId]);
+            if (remaining.length === 0) {
+                await connection.query('DELETE FROM users WHERE id = ?', [userId]);
+            }
             await connection.commit();
             return res.status(200).json({
                 success: true,
@@ -591,13 +735,14 @@ exports.archiveMerchant = async (req, res) => {
         }
 
         await connection.query(
-            'UPDATE entites SET archived_at = NOW(), is_online = 0, last_seen = NOW() WHERE id = ?',
-            [userId]
+            `UPDATE tenant_memberships
+             SET statut = 'ARCHIVED', refresh_token_hash = NULL
+             WHERE id = ?`,
+            [membership.id]
         );
-        await connection.query(
-            'UPDATE roles_geolocalises SET refresh_token = NULL WHERE utilisateur_id = ?',
-            [userId]
-        );
+        if (!(await hasOtherActiveMemberships(connection, userId, tenantId))) {
+            await connection.query("UPDATE users SET statut = 'ARCHIVED' WHERE id = ?", [userId]);
+        }
 
         await connection.commit();
         return res.status(200).json({
@@ -607,14 +752,19 @@ exports.archiveMerchant = async (req, res) => {
         });
     } catch (error) {
         if (connection) await connection.rollback();
-        console.error('Erreur lors de l’archivage du commerçant :', error.message);
-        return res.status(500).json({ success: false, message: 'Erreur serveur lors de l’archivage du commerçant.' });
+        console.error("Erreur lors de l'archivage du commerçant :", error.message);
+        return res.status(500).json({ success: false, message: "Erreur serveur lors de l'archivage du commerçant." });
     } finally {
         if (connection) connection.release();
     }
 };
 
 exports.purgeClosedMerchantLeases = async (req, res) => {
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
+
     const userId = Number(req.params.id);
     if (!Number.isInteger(userId) || userId <= 0) {
         return res.status(400).json({ success: false, message: 'Identifiant utilisateur invalide.' });
@@ -625,15 +775,17 @@ exports.purgeClosedMerchantLeases = async (req, res) => {
         connection = await db.getConnection();
         await connection.beginTransaction();
 
-        const [users] = await connection.query(
-            'SELECT id, archived_at FROM entites WHERE id = ? FOR UPDATE',
-            [userId]
+        const [memberships] = await connection.query(
+            `SELECT statut
+             FROM tenant_memberships
+             WHERE user_id = ? AND tenant_id = ? FOR UPDATE`,
+            [userId, tenantId]
         );
-        if (!users.length) {
+        if (!memberships.length) {
             await connection.rollback();
             return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
         }
-        if (!users[0].archived_at) {
+        if (memberships[0].statut !== 'ARCHIVED') {
             await connection.rollback();
             return res.status(409).json({ success: false, message: 'Seul un commerçant archivé peut purger ses baux clôturés.' });
         }
@@ -641,9 +793,9 @@ exports.purgeClosedMerchantLeases = async (req, res) => {
         const [leases] = await connection.query(
             `SELECT id, statut
              FROM baux
-             WHERE commercant_id = ?
+             WHERE commercant_id = ? AND tenant_id = ?
              FOR UPDATE`,
-            [userId]
+            [userId, tenantId]
         );
         const openLeases = leases.filter((lease) => ['ACTIF', 'EN_ATTENTE'].includes(lease.statut));
         if (openLeases.length > 0) {
@@ -667,22 +819,9 @@ exports.purgeClosedMerchantLeases = async (req, res) => {
 
         const leaseIds = leases.map((lease) => lease.id);
         const placeholders = leaseIds.map(() => '?').join(', ');
-        await connection.query(
-            `UPDATE municipal_messages
-             SET bail_id = NULL
-             WHERE bail_id IN (${placeholders})`,
-            leaseIds
-        );
-        await connection.query(
-            `DELETE FROM bail_expiry_alerts
-             WHERE bail_id IN (${placeholders})`,
-            leaseIds
-        );
-        await connection.query(
-            `DELETE FROM baux
-             WHERE id IN (${placeholders})`,
-            leaseIds
-        );
+        await connection.query(`UPDATE municipal_messages SET bail_id = NULL WHERE bail_id IN (${placeholders})`, leaseIds);
+        await connection.query(`DELETE FROM bail_expiry_alerts WHERE bail_id IN (${placeholders})`, leaseIds);
+        await connection.query(`DELETE FROM baux WHERE id IN (${placeholders})`, leaseIds);
 
         await connection.commit();
         return res.status(200).json({
@@ -700,47 +839,62 @@ exports.purgeClosedMerchantLeases = async (req, res) => {
 };
 
 exports.restoreMerchant = async (req, res) => {
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
+
     const userId = Number(req.params.id);
     if (!Number.isInteger(userId) || userId <= 0) {
         return res.status(400).json({ success: false, message: 'Identifiant utilisateur invalide.' });
     }
 
+    const connection = await db.getConnection();
     try {
-        const [users] = await db.query(
-            `SELECT id, type_entite, archived_at
-             FROM entites
-             WHERE id = ?`,
-            [userId]
+        await connection.beginTransaction();
+
+        const [memberships] = await connection.query(
+            `SELECT id, role, statut
+             FROM tenant_memberships
+             WHERE user_id = ? AND tenant_id = ? FOR UPDATE`,
+            [userId, tenantId]
         );
-        if (!users.length) {
+        if (!memberships.length) {
+            await connection.rollback();
             return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
         }
-
-        const [roles] = await db.query(
-            'SELECT role FROM roles_geolocalises WHERE utilisateur_id = ?',
-            [userId]
-        );
-        const isMerchant = String(users[0].type_entite || '').toUpperCase() === 'COMMERCANT' ||
-            roles.some((row) => String(row.role || '').toUpperCase() === 'COMMERCANT');
-        if (!isMerchant) {
+        if (String(memberships[0].role || '').toUpperCase() !== 'COMMERCANT') {
+            await connection.rollback();
             return res.status(400).json({ success: false, message: 'Seul un compte commerçant archivé peut être réactivé par cette action.' });
         }
-        if (!users[0].archived_at) {
+        if (memberships[0].statut !== 'ARCHIVED') {
+            await connection.rollback();
             return res.status(409).json({ success: false, message: 'Ce compte commerçant n’est pas archivé.' });
         }
 
-        await db.query('UPDATE entites SET archived_at = NULL WHERE id = ?', [userId]);
+        await connection.query("UPDATE tenant_memberships SET statut = 'ACTIVE' WHERE id = ?", [memberships[0].id]);
+        await connection.query("UPDATE users SET statut = 'ACTIVE' WHERE id = ?", [userId]);
+
+        await connection.commit();
         return res.status(200).json({
             success: true,
             message: 'Compte commerçant désarchivé. Il peut de nouveau se connecter.'
         });
     } catch (error) {
+        await connection.rollback();
         console.error('Erreur lors du désarchivage du commerçant :', error.message);
         return res.status(500).json({ success: false, message: 'Erreur serveur lors du désarchivage du commerçant.' });
+    } finally {
+        connection.release();
     }
 };
 
 exports.permanentlyDeleteArchivedMerchant = async (req, res) => {
+    const tenantId = getTenantId(req);
+    if (!tenantId) {
+        return res.status(400).json({ success: false, message: 'Commune active manquante.' });
+    }
+
     const userId = Number(req.params.id);
     if (!Number.isInteger(userId) || userId <= 0) {
         return res.status(400).json({ success: false, message: 'Identifiant utilisateur invalide.' });
@@ -753,36 +907,30 @@ exports.permanentlyDeleteArchivedMerchant = async (req, res) => {
         connection = await db.getConnection();
         await connection.beginTransaction();
 
-        const [users] = await connection.query(
-            `SELECT id, type_entite, archived_at, logo_url, photo_url, profile_photo_url
-             FROM entites
-             WHERE id = ?
+        const [rows] = await connection.query(
+            `SELECT u.id, u.profile_photo_url, m.id AS membership_id, m.role, m.statut AS membership_statut
+             FROM tenant_memberships m
+             JOIN users u ON u.id = m.user_id
+             WHERE u.id = ? AND m.tenant_id = ?
              FOR UPDATE`,
-            [userId]
+            [userId, tenantId]
         );
-        if (!users.length) {
+        if (!rows.length) {
             await connection.rollback();
             return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
         }
-        if (!users[0].archived_at) {
+        if (rows[0].membership_statut !== 'ARCHIVED') {
             await connection.rollback();
             return res.status(409).json({ success: false, message: 'Seul un compte commerçant archivé peut être supprimé définitivement.' });
         }
-
-        const [roles] = await connection.query(
-            'SELECT role FROM roles_geolocalises WHERE utilisateur_id = ?',
-            [userId]
-        );
-        const isMerchant = String(users[0].type_entite || '').toUpperCase() === 'COMMERCANT' ||
-            roles.some((row) => String(row.role || '').toUpperCase() === 'COMMERCANT');
-        if (!isMerchant) {
+        if (String(rows[0].role || '').toUpperCase() !== 'COMMERCANT') {
             await connection.rollback();
             return res.status(400).json({ success: false, message: 'Cette action est réservée aux comptes commerçants archivés.' });
         }
 
         const [leases] = await connection.query(
-            'SELECT id FROM baux WHERE commercant_id = ? LIMIT 1 FOR UPDATE',
-            [userId]
+            'SELECT id FROM baux WHERE commercant_id = ? AND tenant_id = ? LIMIT 1 FOR UPDATE',
+            [userId, tenantId]
         );
         if (leases.length > 0) {
             await connection.rollback();
@@ -800,22 +948,13 @@ exports.permanentlyDeleteArchivedMerchant = async (req, res) => {
             [userId]
         );
         publicFiles = [
-            users[0].logo_url,
-            users[0].profile_photo_url,
-            ...(() => {
-                try {
-                    const photos = JSON.parse(users[0].photo_url || '[]');
-                    return Array.isArray(photos) ? photos : [users[0].photo_url];
-                } catch {
-                    return users[0].photo_url ? [users[0].photo_url] : [];
-                }
-            })(),
+            rows[0].profile_photo_url,
             ...dossierFiles.flatMap((file) => [file.contrat_pdf_path, file.quittance_pdf_path])
         ].filter(Boolean);
 
         const [sentMessages] = await connection.query(
-            'SELECT id FROM municipal_messages WHERE sender_id = ?',
-            [userId]
+            'SELECT id FROM municipal_messages WHERE sender_id = ? AND tenant_id = ?',
+            [userId, tenantId]
         );
         const sentMessageIds = sentMessages.map((message) => message.id);
         if (sentMessageIds.length > 0) {
@@ -825,42 +964,33 @@ exports.permanentlyDeleteArchivedMerchant = async (req, res) => {
                 sentMessageIds
             );
             privateFiles = attachments.map((attachment) => attachment.stored_name);
-            await connection.query(
-                `DELETE FROM municipal_message_attachments WHERE message_id IN (${placeholders})`,
-                sentMessageIds
-            );
-            await connection.query(
-                `DELETE FROM municipal_message_recipients WHERE message_id IN (${placeholders})`,
-                sentMessageIds
-            );
-            await connection.query(
-                `DELETE FROM bail_expiry_alerts WHERE message_id IN (${placeholders})`,
-                sentMessageIds
-            );
-            await connection.query(
-                `DELETE FROM municipal_messages WHERE id IN (${placeholders})`,
-                sentMessageIds
-            );
+            await connection.query(`DELETE FROM municipal_message_attachments WHERE message_id IN (${placeholders})`, sentMessageIds);
+            await connection.query(`DELETE FROM municipal_message_recipients WHERE message_id IN (${placeholders})`, sentMessageIds);
+            await connection.query(`DELETE FROM bail_expiry_alerts WHERE message_id IN (${placeholders})`, sentMessageIds);
+            await connection.query(`DELETE FROM municipal_messages WHERE id IN (${placeholders})`, sentMessageIds);
         }
 
         const [receivedMessages] = await connection.query(
-            'SELECT message_id FROM municipal_message_recipients WHERE recipient_id = ?',
-            [userId]
+            `SELECT r.message_id
+             FROM municipal_message_recipients r
+             JOIN municipal_messages m ON m.id = r.message_id
+             WHERE r.recipient_id = ? AND m.tenant_id = ?`,
+            [userId, tenantId]
         );
         const relatedMessageIds = receivedMessages.map((message) => message.message_id);
         await connection.query(
-            'DELETE FROM municipal_message_recipients WHERE recipient_id = ?',
-            [userId]
+            `DELETE r FROM municipal_message_recipients r
+             JOIN municipal_messages m ON m.id = r.message_id
+             WHERE r.recipient_id = ? AND m.tenant_id = ?`,
+            [userId, tenantId]
         );
+
         const [legacyMessages] = await connection.query(
             'SELECT document_url FROM messages_municipaux WHERE destinataire_id = ? AND document_url IS NOT NULL',
             [userId]
         );
         publicFiles.push(...legacyMessages.map((message) => message.document_url));
-        await connection.query(
-            'DELETE FROM messages_municipaux WHERE destinataire_id = ?',
-            [userId]
-        );
+        await connection.query('DELETE FROM messages_municipaux WHERE destinataire_id = ?', [userId]);
 
         const [orphanedMessages] = relatedMessageIds.length > 0
             ? await connection.query(
@@ -880,27 +1010,21 @@ exports.permanentlyDeleteArchivedMerchant = async (req, res) => {
                 orphanIds
             );
             privateFiles.push(...attachments.map((attachment) => attachment.stored_name));
-            await connection.query(
-                `DELETE FROM municipal_message_attachments WHERE message_id IN (${placeholders})`,
-                orphanIds
-            );
-            await connection.query(
-                `DELETE FROM municipal_messages WHERE id IN (${placeholders})`,
-                orphanIds
-            );
-            await connection.query(
-                `DELETE FROM bail_expiry_alerts WHERE message_id IN (${placeholders})`,
-                orphanIds
-            );
+            await connection.query(`DELETE FROM municipal_message_attachments WHERE message_id IN (${placeholders})`, orphanIds);
+            await connection.query(`DELETE FROM municipal_messages WHERE id IN (${placeholders})`, orphanIds);
+            await connection.query(`DELETE FROM bail_expiry_alerts WHERE message_id IN (${placeholders})`, orphanIds);
         }
 
-        await connection.query('DELETE FROM demandes_locaux WHERE commercant_id = ?', [userId]);
-        await connection.query('DELETE FROM roles_geolocalises WHERE utilisateur_id = ?', [userId]);
+        await connection.query('DELETE FROM demandes_locaux WHERE commercant_id = ? AND tenant_id = ?', [userId, tenantId]);
+        await connection.query('DELETE FROM tenant_memberships WHERE id = ?', [rows[0].membership_id]);
 
-        const [result] = await connection.query('DELETE FROM entites WHERE id = ?', [userId]);
-        if (result.affectedRows === 0) {
-            await connection.rollback();
-            return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
+        const [remaining] = await connection.query('SELECT id FROM tenant_memberships WHERE user_id = ? LIMIT 1', [userId]);
+        if (remaining.length === 0) {
+            const [result] = await connection.query('DELETE FROM users WHERE id = ?', [userId]);
+            if (result.affectedRows === 0) {
+                await connection.rollback();
+                return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
+            }
         }
 
         await connection.commit();

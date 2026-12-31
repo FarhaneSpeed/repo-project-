@@ -27,6 +27,11 @@ function isAgent(req) {
     return String(req.user?.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
 }
 
+function resolveTenantId(req) {
+    const tenantId = Number(req.tenant?.id ?? req.user?.tenant_id);
+    return Number.isInteger(tenantId) && tenantId > 0 ? tenantId : null;
+}
+
 function removeUploadedFiles(files = []) {
     for (const file of files) {
         if (!file.path) continue;
@@ -42,43 +47,44 @@ function fail(res, status, message) {
     return res.status(status).json({ success: false, message });
 }
 
-async function loadLocal(connection, req, localId) {
+async function loadLocal(connection, req, localId, tenantId) {
     const districtFilter = isAgent(req) ? ' AND arrondissement_id = ?' : '';
     const [rows] = await connection.query(
-        `SELECT id, arrondissement_id, statut, nom, loyer, description, longueur, largeur, superficie, photos_json
-         FROM locaux_municipaux WHERE id = ?${districtFilter}`,
-        isAgent(req) ? [localId, req.user.arrondissement_id] : [localId]
+        `SELECT id, tenant_id, arrondissement_id, statut, nom, loyer, description, longueur, largeur, superficie, photos_json
+         FROM locaux_municipaux WHERE id = ? AND tenant_id = ?${districtFilter}`,
+        isAgent(req) ? [localId, tenantId, req.user.arrondissement_id] : [localId, tenantId]
     );
     const local = rows[0];
     if (!local) return { error: 'Local municipal introuvable.' };
     return { local };
 }
 
-async function loadLease(connection, req, bailId) {
+async function loadLease(connection, req, bailId, tenantId) {
     const districtFilter = isAgent(req) ? ' AND l.arrondissement_id = ?' : '';
     const [rows] = await connection.query(
         `SELECT b.*, l.arrondissement_id, l.nom AS local_nom
          FROM baux b
-         JOIN locaux_municipaux l ON l.id = b.local_id
-         WHERE b.id = ?${districtFilter}`,
-        isAgent(req) ? [bailId, req.user.arrondissement_id] : [bailId]
+         JOIN locaux_municipaux l ON l.id = b.local_id AND l.tenant_id = b.tenant_id
+         WHERE b.id = ? AND b.tenant_id = ?${districtFilter}`,
+        isAgent(req) ? [bailId, tenantId, req.user.arrondissement_id] : [bailId, tenantId]
     );
     const bail = rows[0];
     if (!bail) return { error: 'Bail introuvable.' };
     return { bail };
 }
 
-async function loadDemand(connection, req, demandeId) {
+async function loadDemand(connection, req, demandeId, tenantId) {
     const districtFilter = isAgent(req) ? ' AND l.arrondissement_id = ?' : '';
     const merchantFilter = String(req.user?.role || '').toUpperCase() === 'COMMERCANT'
         ? ' AND d.commercant_id = ?' : '';
     const [rows] = await connection.query(
         `SELECT d.*, l.arrondissement_id, l.nom AS local_nom
          FROM demandes_locaux d
-         JOIN locaux_municipaux l ON l.id = d.local_id
-         WHERE d.id = ?${districtFilter}${merchantFilter}`,
+         JOIN locaux_municipaux l ON l.id = d.local_id AND l.tenant_id = d.tenant_id
+         WHERE d.id = ? AND d.tenant_id = ?${districtFilter}${merchantFilter}`,
         [
             demandeId,
+            tenantId,
             ...(isAgent(req) ? [req.user.arrondissement_id] : []),
             ...(merchantFilter ? [req.user.id] : [])
         ]
@@ -90,15 +96,16 @@ async function loadDemand(connection, req, demandeId) {
     return { demande };
 }
 
-async function saveDocuments(connection, files, parent, uploaderId) {
+async function saveDocuments(connection, files, parent, uploaderId, tenantId) {
     const ids = [];
     for (const file of files) {
         const [result] = await connection.query(
             `INSERT INTO agent_case_documents
-             (demande_local_id, bail_id, local_id, etat_lieux_id, local_proposition_id,
+             (tenant_id, demande_local_id, bail_id, local_id, etat_lieux_id, local_proposition_id,
               uploaded_by, original_name, stored_name, mime_type, size_bytes)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
+                tenantId,
                 parent.demandeId || null,
                 parent.bailId || null,
                 parent.localId || null,
@@ -116,13 +123,14 @@ async function saveDocuments(connection, files, parent, uploaderId) {
     return ids;
 }
 
-async function notifyUsers(connection, req, recipientIds, { title, body, relatedType, relatedId }) {
+async function notifyUsers(connection, req, recipientIds, { title, body, relatedType, relatedId }, tenantId) {
     for (const recipientId of [...new Set(recipientIds.map(Number))]) {
         await connection.query(
             `INSERT INTO agent_notifications
-             (recipient_id, sender_id, arrondissement_id, related_type, related_id, title, body)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+             (tenant_id, recipient_id, sender_id, arrondissement_id, related_type, related_id, title, body)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             [
+                tenantId,
                 recipientId,
                 req.user.id,
                 req.user.arrondissement_id,
@@ -135,26 +143,30 @@ async function notifyUsers(connection, req, recipientIds, { title, body, related
     }
 }
 
-async function superAdminIds(connection) {
+async function superAdminIds(connection, tenantId) {
     const [rows] = await connection.query(
-        `SELECT DISTINCT e.id
-         FROM entites e
-         LEFT JOIN roles_geolocalises r ON r.utilisateur_id = e.id
-         WHERE UPPER(e.type_entite) = 'SUPER_ADMIN' OR UPPER(r.role) = 'SUPER_ADMIN'`
+        `SELECT DISTINCT u.id
+         FROM users u
+         INNER JOIN tenant_memberships tm ON tm.user_id = u.id
+         WHERE tm.tenant_id = ?
+           AND tm.statut = 'ACTIVE'
+           AND u.statut = 'ACTIVE'
+           AND UPPER(tm.role) = 'TENANT_ADMIN'`,
+        [tenantId]
     );
     return rows.map((row) => row.id);
 }
 
-async function createMerchantMessage(connection, { senderId, recipientId, bailId, title, body, type = 'MESSAGE' }) {
+async function createMerchantMessage(connection, { senderId, recipientId, bailId, title, body, type = 'MESSAGE' }, tenantId) {
     const [message] = await connection.query(
-        `INSERT INTO municipal_messages (sender_id, bail_id, title, body, message_type, created_at)
-         VALUES (?, ?, ?, ?, ?, NOW())`,
-        [senderId, bailId || null, title, body, type]
+        `INSERT INTO municipal_messages (tenant_id, sender_id, bail_id, title, body, message_type, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+        [tenantId, senderId, bailId || null, title, body, type]
     );
     await connection.query(
-        `INSERT INTO municipal_message_recipients (message_id, recipient_id)
-         VALUES (?, ?)`,
-        [message.insertId, recipientId]
+        `INSERT INTO municipal_message_recipients (tenant_id, message_id, recipient_id)
+         VALUES (?, ?, ?)`,
+        [tenantId, message.insertId, recipientId]
     );
 }
 
@@ -165,6 +177,9 @@ function csvCell(value) {
 }
 
 exports.getDashboard = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     const arrondissementId = req.user.arrondissement_id;
     try {
         const [bauxPending] = await db.query(
@@ -172,40 +187,41 @@ exports.getDashboard = async (req, res) => {
                     b.signature_admin, b.signature_commercant, b.statut, l.id AS local_id,
                     l.nom AS local_nom, e.nom AS commercant_nom, e.prenom AS commercant_prenom
              FROM baux b
-             JOIN locaux_municipaux l ON l.id = b.local_id
-             JOIN entites e ON e.id = b.commercant_id
-             WHERE l.arrondissement_id = ? AND b.statut = 'EN_ATTENTE'
+             JOIN locaux_municipaux l ON l.id = b.local_id AND l.tenant_id = b.tenant_id
+             JOIN users e ON e.id = b.commercant_id
+             WHERE b.tenant_id = ? AND l.arrondissement_id = ? AND b.statut = 'EN_ATTENTE'
              ORDER BY b.created_at ASC`,
-            [arrondissementId]
+            [tenantId, arrondissementId]
         );
         const [echeances] = await db.query(
             `SELECT b.id, b.reference_bail, b.date_fin, l.nom AS local_nom,
                     e.nom AS commercant_nom, e.prenom AS commercant_prenom
              FROM baux b
-             JOIN locaux_municipaux l ON l.id = b.local_id
-             JOIN entites e ON e.id = b.commercant_id
-             WHERE l.arrondissement_id = ? AND b.statut = 'ACTIF'
+             JOIN locaux_municipaux l ON l.id = b.local_id AND l.tenant_id = b.tenant_id
+             JOIN users e ON e.id = b.commercant_id
+             WHERE b.tenant_id = ? AND l.arrondissement_id = ? AND b.statut = 'ACTIF'
                AND b.date_fin BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 3 MONTH)
              ORDER BY b.date_fin ASC`,
-            [arrondissementId]
+            [tenantId, arrondissementId]
         );
         const [vacants] = await db.query(
             `SELECT id, nom, adresse, type_local, superficie
              FROM locaux_municipaux
-             WHERE arrondissement_id = ? AND statut = 'DISPONIBLE'
+             WHERE tenant_id = ? AND arrondissement_id = ? AND statut = 'DISPONIBLE'
              ORDER BY nom`,
-            [arrondissementId]
+            [tenantId, arrondissementId]
         );
         const [demandes] = await db.query(
             `SELECT COUNT(*) AS count
              FROM demandes_locaux d
-             JOIN locaux_municipaux l ON l.id = d.local_id
-             WHERE l.arrondissement_id = ? AND d.statut = 'EN_ATTENTE'`,
-            [arrondissementId]
+             JOIN locaux_municipaux l ON l.id = d.local_id AND l.tenant_id = d.tenant_id
+             WHERE d.tenant_id = ? AND l.arrondissement_id = ? AND d.statut = 'EN_ATTENTE'`,
+            [tenantId, arrondissementId]
         );
         res.status(200).json({
             success: true,
             data: {
+                tenant_id: tenantId,
                 arrondissement_id: arrondissementId,
                 demandes_en_attente: Number(demandes[0].count),
                 baux_en_attente_signature: bauxPending,
@@ -220,30 +236,33 @@ exports.getDashboard = async (req, res) => {
 };
 
 exports.getDemandDetails = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     try {
         const connection = await db.getConnection();
         try {
-            const result = await loadDemand(connection, req, req.params.id);
+            const result = await loadDemand(connection, req, req.params.id, tenantId);
             if (result.forbidden) return fail(res, 403, 'Accès refusé. Ressource hors de votre périmètre.');
             if (result.error) return fail(res, 404, result.error);
             const demandeId = result.demande.id;
             const [avis] = await connection.query(
                 `SELECT ai.id, ai.agent_id, ai.avis, ai.motif, ai.created_at, e.nom, e.prenom
-                 FROM avis_instruction ai JOIN entites e ON e.id = ai.agent_id
-                 WHERE ai.demande_local_id = ? ORDER BY ai.created_at DESC`,
-                [demandeId]
+                 FROM avis_instruction ai JOIN users e ON e.id = ai.agent_id
+                 WHERE ai.demande_local_id = ? AND ai.tenant_id = ? ORDER BY ai.created_at DESC`,
+                [demandeId, tenantId]
             );
             const [notes] = await connection.query(
                 `SELECT n.id, n.agent_id, n.note, n.created_at, e.nom, e.prenom
-                 FROM demande_notes_internes n JOIN entites e ON e.id = n.agent_id
-                 WHERE n.demande_local_id = ? ORDER BY n.created_at DESC`,
-                [demandeId]
+                 FROM demande_notes_internes n JOIN users e ON e.id = n.agent_id
+                 WHERE n.demande_local_id = ? AND n.tenant_id = ? ORDER BY n.created_at DESC`,
+                [demandeId, tenantId]
             );
             const [documents] = await connection.query(
                 `SELECT id, original_name, mime_type, size_bytes, verification_status,
                         verification_note, verified_by, verified_at, uploaded_by, created_at
-                 FROM agent_case_documents WHERE demande_local_id = ? ORDER BY created_at DESC`,
-                [demandeId]
+                 FROM agent_case_documents WHERE demande_local_id = ? AND tenant_id = ? ORDER BY created_at DESC`,
+                [demandeId, tenantId]
             );
             res.status(200).json({
                 success: true,
@@ -259,6 +278,9 @@ exports.getDemandDetails = async (req, res) => {
 };
 
 exports.addInstruction = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     const avis = String(req.body.avis || '').toUpperCase();
     const motif = String(req.body.motif || '').trim();
     if (!['FAVORABLE', 'DEFAVORABLE', 'AVEC_RESERVE'].includes(avis) ||
@@ -270,7 +292,7 @@ exports.addInstruction = async (req, res) => {
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadDemand(connection, req, req.params.id);
+        const result = await loadDemand(connection, req, req.params.id, tenantId);
         if (result.forbidden) {
             await connection.rollback();
             return fail(res, 403, 'Accès refusé. Ressource hors de votre arrondissement.');
@@ -284,9 +306,9 @@ exports.addInstruction = async (req, res) => {
             return fail(res, 409, 'L’instruction consultative est réservée aux demandes en attente.');
         }
         const [inserted] = await connection.query(
-            `INSERT INTO avis_instruction (demande_local_id, agent_id, avis, motif)
-             VALUES (?, ?, ?, ?)`,
-            [result.demande.id, req.user.id, avis, motif]
+            `INSERT INTO avis_instruction (tenant_id, demande_local_id, agent_id, avis, motif)
+             VALUES (?, ?, ?, ?, ?)`,
+            [tenantId, result.demande.id, req.user.id, avis, motif]
         );
         await recordAgentAction(connection, req, {
             action: 'DEMANDE_AVIS_INSTRUCTION',
@@ -307,13 +329,16 @@ exports.addInstruction = async (req, res) => {
 };
 
 exports.addInternalNote = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     const note = String(req.body.note || '').trim();
     if (!note || note.length > 5000) return fail(res, 400, 'La note est obligatoire (5 000 caractères maximum).');
     let connection;
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadDemand(connection, req, req.params.id);
+        const result = await loadDemand(connection, req, req.params.id, tenantId);
         if (result.forbidden) {
             await connection.rollback();
             return fail(res, 403, 'Accès refusé. Ressource hors de votre arrondissement.');
@@ -323,8 +348,8 @@ exports.addInternalNote = async (req, res) => {
             return fail(res, 404, result.error);
         }
         const [inserted] = await connection.query(
-            'INSERT INTO demande_notes_internes (demande_local_id, agent_id, note) VALUES (?, ?, ?)',
-            [result.demande.id, req.user.id, note]
+            'INSERT INTO demande_notes_internes (tenant_id, demande_local_id, agent_id, note) VALUES (?, ?, ?, ?)',
+            [tenantId, result.demande.id, req.user.id, note]
         );
         await recordAgentAction(connection, req, {
             action: 'DEMANDE_NOTE_INTERNE',
@@ -345,13 +370,16 @@ exports.addInternalNote = async (req, res) => {
 };
 
 exports.requestComplement = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     const note = String(req.body.note || '').trim();
     if (!note || note.length > 3000) return fail(res, 400, 'La demande de complément est obligatoire (3 000 caractères maximum).');
     let connection;
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadDemand(connection, req, req.params.id);
+        const result = await loadDemand(connection, req, req.params.id, tenantId);
         if (result.forbidden) {
             await connection.rollback();
             return fail(res, 403, 'Accès refusé. Ressource hors de votre arrondissement.');
@@ -368,8 +396,8 @@ exports.requestComplement = async (req, res) => {
             `UPDATE demandes_locaux
              SET complement_requested_at = NOW(), complement_requested_by = ?,
                  complement_request_note = ?, complement_submitted_at = NULL
-             WHERE id = ?`,
-            [req.user.id, note, result.demande.id]
+             WHERE id = ? AND tenant_id = ?`,
+            [req.user.id, note, result.demande.id, tenantId]
         );
         await createMerchantMessage(connection, {
             senderId: req.user.id,
@@ -377,7 +405,7 @@ exports.requestComplement = async (req, res) => {
             title: 'Complément demandé pour votre demande de local',
             body: `Merci de compléter votre dossier :\n\n${note}`,
             type: 'RAPPEL'
-        });
+        }, tenantId);
         await recordAgentAction(connection, req, {
             action: 'DEMANDE_COMPLEMENT_DEMANDE',
             entityType: 'DEMANDE',
@@ -397,7 +425,13 @@ exports.requestComplement = async (req, res) => {
 };
 
 exports.replyToComplement = async (req, res) => {
+    const tenantId = resolveTenantId(req);
     const files = req.files || [];
+    if (!tenantId) {
+        removeUploadedFiles(files);
+        return fail(res, 403, 'Commune non vérifiée.');
+    }
+
     const message = String(req.body.message || '').trim();
     if ((!message && files.length === 0) || message.length > 3000) {
         removeUploadedFiles(files);
@@ -408,7 +442,7 @@ exports.replyToComplement = async (req, res) => {
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadDemand(connection, req, req.params.id);
+        const result = await loadDemand(connection, req, req.params.id, tenantId);
         if (result.error) {
             await connection.rollback();
             removeUploadedFiles(files);
@@ -422,24 +456,24 @@ exports.replyToComplement = async (req, res) => {
             removeUploadedFiles(files);
             return fail(res, 409, 'Aucun complément en attente de réponse pour cette demande.');
         }
-        const documentIds = await saveDocuments(connection, files, { demandeId: demand.id }, req.user.id);
+        await saveDocuments(connection, files, { demandeId: demand.id }, req.user.id, tenantId);
         await connection.query(
-            'UPDATE demandes_locaux SET complement_submitted_at = NOW() WHERE id = ?',
-            [demand.id]
+            'UPDATE demandes_locaux SET complement_submitted_at = NOW() WHERE id = ? AND tenant_id = ?',
+            [demand.id, tenantId]
         );
         await notifyUsers(connection, req, [demand.complement_requested_by], {
             title: 'Complément reçu',
             body: 'Le commerçant a répondu à la demande de complément.',
             relatedType: 'DEMANDE',
             relatedId: demand.id
-        });
+        }, tenantId);
         await createMerchantMessage(connection, {
             senderId: req.user.id,
             recipientId: demand.complement_requested_by,
             title: 'Réponse au complément de dossier',
             body: message || 'Le commerçant a transmis les pièces demandées.',
             type: 'MESSAGE'
-        });
+        }, tenantId);
         await connection.commit();
         filesSaved = true;
         res.status(200).json({ success: true, message: 'Votre complément a été transmis au service municipal.' });
@@ -454,14 +488,19 @@ exports.replyToComplement = async (req, res) => {
 };
 
 exports.addDemandDocuments = async (req, res) => {
+    const tenantId = resolveTenantId(req);
     const files = req.files || [];
+    if (!tenantId) {
+        removeUploadedFiles(files);
+        return fail(res, 403, 'Commune non vérifiée.');
+    }
     if (files.length === 0) return fail(res, 400, 'Sélectionnez au moins un document.');
     let connection;
     let filesSaved = false;
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadDemand(connection, req, req.params.id);
+        const result = await loadDemand(connection, req, req.params.id, tenantId);
         if (result.forbidden) {
             await connection.rollback();
             removeUploadedFiles(files);
@@ -478,7 +517,7 @@ exports.addDemandDocuments = async (req, res) => {
             removeUploadedFiles(files);
             return fail(res, 409, 'Les pièces ne peuvent être ajoutées qu’à une demande en attente.');
         }
-        const ids = await saveDocuments(connection, files, { demandeId: result.demande.id }, req.user.id);
+        const ids = await saveDocuments(connection, files, { demandeId: result.demande.id }, req.user.id, tenantId);
         if (isAgent(req)) {
             await recordAgentAction(connection, req, {
                 action: 'DEMANDE_PIECES_AJOUTEES',
@@ -502,14 +541,19 @@ exports.addDemandDocuments = async (req, res) => {
 };
 
 exports.addLeaseDocuments = async (req, res) => {
+    const tenantId = resolveTenantId(req);
     const files = req.files || [];
+    if (!tenantId) {
+        removeUploadedFiles(files);
+        return fail(res, 403, 'Commune non vérifiée.');
+    }
     if (files.length === 0) return fail(res, 400, 'Sélectionnez au moins un document.');
     let connection;
     let filesSaved = false;
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadLease(connection, req, req.params.id);
+        const result = await loadLease(connection, req, req.params.id, tenantId);
         if (result.forbidden) {
             await connection.rollback();
             removeUploadedFiles(files);
@@ -520,7 +564,7 @@ exports.addLeaseDocuments = async (req, res) => {
             removeUploadedFiles(files);
             return fail(res, 404, result.error);
         }
-        const ids = await saveDocuments(connection, files, { bailId: result.bail.id }, req.user.id);
+        const ids = await saveDocuments(connection, files, { bailId: result.bail.id }, req.user.id, tenantId);
         await recordAgentAction(connection, req, {
             action: 'BAIL_ANNEXES_AJOUTEES',
             entityType: 'BAIL',
@@ -542,6 +586,9 @@ exports.addLeaseDocuments = async (req, res) => {
 };
 
 exports.verifyDocument = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     const status = String(req.body.statut || '').toUpperCase();
     const note = String(req.body.note || '').trim();
     if (!['CONFORME', 'A_COMPLETER'].includes(status) || note.length > 3000) {
@@ -555,11 +602,11 @@ exports.verifyDocument = async (req, res) => {
         const [rows] = await connection.query(
             `SELECT d.*, l.arrondissement_id
              FROM agent_case_documents d
-             LEFT JOIN demandes_locaux dem ON dem.id = d.demande_local_id
-             LEFT JOIN baux b ON b.id = d.bail_id
-             LEFT JOIN locaux_municipaux l ON l.id = COALESCE(d.local_id, dem.local_id, b.local_id)
-             WHERE d.id = ?${districtFilter} FOR UPDATE`,
-            isAgent(req) ? [req.params.id, req.user.arrondissement_id] : [req.params.id]
+             LEFT JOIN demandes_locaux dem ON dem.id = d.demande_local_id AND dem.tenant_id = d.tenant_id
+             LEFT JOIN baux b ON b.id = d.bail_id AND b.tenant_id = d.tenant_id
+             LEFT JOIN locaux_municipaux l ON l.id = COALESCE(d.local_id, dem.local_id, b.local_id) AND l.tenant_id = d.tenant_id
+             WHERE d.id = ? AND d.tenant_id = ?${districtFilter} FOR UPDATE`,
+            isAgent(req) ? [req.params.id, tenantId, req.user.arrondissement_id] : [req.params.id, tenantId]
         );
         const document = rows[0];
         if (!document) {
@@ -577,8 +624,8 @@ exports.verifyDocument = async (req, res) => {
         await connection.query(
             `UPDATE agent_case_documents
              SET verification_status = ?, verification_note = ?, verified_by = ?, verified_at = NOW()
-             WHERE id = ?`,
-            [status, note || null, req.user.id, document.id]
+             WHERE id = ? AND tenant_id = ?`,
+            [status, note || null, req.user.id, document.id, tenantId]
         );
         await recordAgentAction(connection, req, {
             action: 'PIECE_VERIFIEE',
@@ -599,6 +646,9 @@ exports.verifyDocument = async (req, res) => {
 };
 
 exports.downloadCaseDocument = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     try {
         const role = String(req.user.role || '').toUpperCase();
         const districtFilter = role === 'AGENT_MUNICIPAL' ? ' AND l.arrondissement_id = ?' : '';
@@ -608,12 +658,13 @@ exports.downloadCaseDocument = async (req, res) => {
             `SELECT d.*, l.arrondissement_id, dem.commercant_id AS demande_commercant_id,
                     b.commercant_id AS bail_commercant_id
              FROM agent_case_documents d
-             LEFT JOIN demandes_locaux dem ON dem.id = d.demande_local_id
-             LEFT JOIN baux b ON b.id = d.bail_id
-             LEFT JOIN locaux_municipaux l ON l.id = COALESCE(d.local_id, dem.local_id, b.local_id)
-             WHERE d.id = ?${districtFilter}${merchantFilter}`,
+             LEFT JOIN demandes_locaux dem ON dem.id = d.demande_local_id AND dem.tenant_id = d.tenant_id
+             LEFT JOIN baux b ON b.id = d.bail_id AND b.tenant_id = d.tenant_id
+             LEFT JOIN locaux_municipaux l ON l.id = COALESCE(d.local_id, dem.local_id, b.local_id) AND l.tenant_id = d.tenant_id
+             WHERE d.id = ? AND d.tenant_id = ?${districtFilter}${merchantFilter}`,
             [
                 req.params.id,
+                tenantId,
                 ...(districtFilter ? [req.user.arrondissement_id] : []),
                 ...(merchantFilter ? [req.user.id] : [])
             ]
@@ -628,9 +679,12 @@ exports.downloadCaseDocument = async (req, res) => {
             Number(document.demande_commercant_id || document.bail_commercant_id) !== Number(req.user.id)) {
             return fail(res, 403, 'Vous ne pouvez consulter que les pièces de votre dossier.');
         }
+        const baseDir = path.resolve(PRIVATE_UPLOADS_DIR);
         const safeName = path.basename(document.stored_name);
-        const filePath = path.join(PRIVATE_UPLOADS_DIR, safeName);
-        if (!fs.existsSync(filePath)) return fail(res, 404, 'Le fichier associé est introuvable.');
+        const filePath = path.resolve(baseDir, safeName);
+        if (!filePath.startsWith(`${baseDir}${path.sep}`) || !fs.existsSync(filePath)) {
+            return fail(res, 404, 'Le fichier associé est introuvable.');
+        }
         return res.download(filePath, document.original_name);
     } catch (error) {
         console.error('Erreur téléchargement document de dossier :', error.message);
@@ -639,14 +693,17 @@ exports.downloadCaseDocument = async (req, res) => {
 };
 
 exports.getNotifications = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     try {
         const [rows] = await db.query(
             `SELECT id, sender_id, related_type, related_id, title, body, read_at, created_at
              FROM agent_notifications
-             WHERE recipient_id = ?
+             WHERE tenant_id = ? AND recipient_id = ?
              ORDER BY created_at DESC, id DESC
              LIMIT 100`,
-            [req.user.id]
+            [tenantId, req.user.id]
         );
         res.status(200).json({ success: true, data: rows });
     } catch (error) {
@@ -656,14 +713,17 @@ exports.getNotifications = async (req, res) => {
 };
 
 exports.markNotificationRead = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     let connection;
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
         const [rows] = await connection.query(
             `SELECT id, read_at FROM agent_notifications
-             WHERE id = ? AND recipient_id = ? FOR UPDATE`,
-            [req.params.id, req.user.id]
+             WHERE id = ? AND tenant_id = ? AND recipient_id = ? FOR UPDATE`,
+            [req.params.id, tenantId, req.user.id]
         );
         if (!rows.length) {
             await connection.rollback();
@@ -674,8 +734,8 @@ exports.markNotificationRead = async (req, res) => {
             return res.status(200).json({ success: true });
         }
         await connection.query(
-            'UPDATE agent_notifications SET read_at = NOW() WHERE id = ? AND recipient_id = ?',
-            [req.params.id, req.user.id]
+            'UPDATE agent_notifications SET read_at = NOW() WHERE id = ? AND tenant_id = ? AND recipient_id = ?',
+            [req.params.id, tenantId, req.user.id]
         );
         await recordAgentAction(connection, req, {
             action: 'NOTIFICATION_LUE',
@@ -696,11 +756,14 @@ exports.markNotificationRead = async (req, res) => {
 };
 
 exports.remindSignature = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     let connection;
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadLease(connection, req, req.params.id);
+        const result = await loadLease(connection, req, req.params.id, tenantId);
         if (result.forbidden) {
             await connection.rollback();
             return fail(res, 403, 'Accès refusé. Ressource hors de votre arrondissement.');
@@ -715,17 +778,17 @@ exports.remindSignature = async (req, res) => {
             return fail(res, 409, 'Seul un bail en attente de signature peut faire l’objet d’une relance.');
         }
         if (!bail.signature_admin) {
-            const ids = await superAdminIds(connection);
+            const ids = await superAdminIds(connection, tenantId);
             if (!ids.length) {
                 await connection.rollback();
-                return fail(res, 409, 'Aucun compte Super-Admin disponible pour recevoir la relance.');
+                return fail(res, 409, 'Aucun compte administrateur disponible pour recevoir la relance.');
             }
             await notifyUsers(connection, req, ids, {
                 title: 'Signature administrative attendue',
                 body: `Le bail ${bail.reference_bail || `BAIL-${bail.id}`} pour le local ${bail.local_nom} attend votre signature.`,
                 relatedType: 'BAIL',
                 relatedId: bail.id
-            });
+            }, tenantId);
         } else if (!bail.signature_commercant) {
             await createMerchantMessage(connection, {
                 senderId: req.user.id,
@@ -734,7 +797,7 @@ exports.remindSignature = async (req, res) => {
                 title: 'Rappel : votre signature est attendue',
                 body: `Le contrat ${bail.reference_bail || `BAIL-${bail.id}`} a été signé par la mairie. Merci de le consulter et de le signer dans votre espace.`,
                 type: 'RAPPEL'
-            });
+            }, tenantId);
         } else {
             await connection.rollback();
             return fail(res, 409, 'Les deux signatures sont déjà enregistrées.');
@@ -744,7 +807,7 @@ exports.remindSignature = async (req, res) => {
             entityType: 'BAIL',
             entityId: bail.id,
             before: { signature_admin: Boolean(bail.signature_admin), signature_commercant: Boolean(bail.signature_commercant) },
-            after: { destinataire: bail.signature_admin ? 'COMMERCANT' : 'SUPER_ADMIN' }
+            after: { destinataire: bail.signature_admin ? 'COMMERCANT' : 'TENANT_ADMIN' }
         });
         await connection.commit();
         res.status(200).json({ success: true, message: 'La relance a été envoyée.' });
@@ -758,7 +821,13 @@ exports.remindSignature = async (req, res) => {
 };
 
 exports.createFieldReport = async (req, res) => {
+    const tenantId = resolveTenantId(req);
     const files = req.files || [];
+    if (!tenantId) {
+        removeUploadedFiles(files);
+        return fail(res, 403, 'Commune non vérifiée.');
+    }
+
     const type = String(req.body.type || '').toUpperCase();
     const commentaires = String(req.body.commentaires || '').trim();
     if (!['ENTREE', 'SORTIE'].includes(type) || !commentaires || commentaires.length > 10000) {
@@ -775,7 +844,7 @@ exports.createFieldReport = async (req, res) => {
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const localResult = await loadLocal(connection, req, req.params.localId);
+        const localResult = await loadLocal(connection, req, req.params.localId, tenantId);
         if (localResult.forbidden) {
             await connection.rollback();
             removeUploadedFiles(files);
@@ -789,7 +858,7 @@ exports.createFieldReport = async (req, res) => {
 
         let bailId = req.body.bail_id ? Number(req.body.bail_id) : null;
         if (bailId) {
-            const leaseResult = await loadLease(connection, req, bailId);
+            const leaseResult = await loadLease(connection, req, bailId, tenantId);
             if (leaseResult.forbidden || leaseResult.error ||
                 Number(leaseResult.bail.local_id) !== Number(localResult.local.id)) {
                 await connection.rollback();
@@ -804,12 +873,12 @@ exports.createFieldReport = async (req, res) => {
         }
 
         const [inserted] = await connection.query(
-            `INSERT INTO agent_etats_lieux (local_id, bail_id, agent_id, type, commentaires)
-             VALUES (?, ?, ?, ?, ?)`,
-            [localResult.local.id, bailId, req.user.id, type, commentaires]
+            `INSERT INTO agent_etats_lieux (tenant_id, local_id, bail_id, agent_id, type, commentaires)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [tenantId, localResult.local.id, bailId, req.user.id, type, commentaires]
         );
         const documentIds = await saveDocuments(
-            connection, files, { localId: localResult.local.id, etatLieuxId: inserted.insertId }, req.user.id
+            connection, files, { localId: localResult.local.id, etatLieuxId: inserted.insertId }, req.user.id, tenantId
         );
         await recordAgentAction(connection, req, {
             action: 'ETAT_DES_LIEUX_CREE',
@@ -832,6 +901,9 @@ exports.createFieldReport = async (req, res) => {
 };
 
 exports.createAnomaly = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     const type = String(req.body.type || '').toUpperCase();
     const description = String(req.body.description || '').trim();
     if (!['OCCUPE_SANS_BAIL', 'USAGE_NON_CONFORME', 'DEGRADATION', 'AUTRE'].includes(type) ||
@@ -842,7 +914,7 @@ exports.createAnomaly = async (req, res) => {
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadLocal(connection, req, req.params.localId);
+        const result = await loadLocal(connection, req, req.params.localId, tenantId);
         if (result.forbidden) {
             await connection.rollback();
             return fail(res, 403, 'Accès refusé. Ressource hors de votre arrondissement.');
@@ -852,16 +924,16 @@ exports.createAnomaly = async (req, res) => {
             return fail(res, 404, result.error);
         }
         const [inserted] = await connection.query(
-            'INSERT INTO agent_signalements_locaux (local_id, agent_id, type, description) VALUES (?, ?, ?, ?)',
-            [result.local.id, req.user.id, type, description]
+            'INSERT INTO agent_signalements_locaux (tenant_id, local_id, agent_id, type, description) VALUES (?, ?, ?, ?, ?)',
+            [tenantId, result.local.id, req.user.id, type, description]
         );
-        const recipients = await superAdminIds(connection);
+        const recipients = await superAdminIds(connection, tenantId);
         await notifyUsers(connection, req, recipients, {
             title: `Anomalie signalée — ${result.local.nom}`,
             body: `${type.replace(/_/g, ' ')} : ${description}`,
             relatedType: 'SIGNALEMENT',
             relatedId: inserted.insertId
-        });
+        }, tenantId);
         await recordAgentAction(connection, req, {
             action: 'ANOMALIE_SIGNALEE',
             entityType: 'LOCAL',
@@ -881,6 +953,9 @@ exports.createAnomaly = async (req, res) => {
 };
 
 exports.proposeTermination = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     const motif = String(req.body.motif || '').trim();
     if (motif.length < 10 || motif.length > 2000) {
         return fail(res, 400, 'Le motif doit comporter entre 10 et 2 000 caractères.');
@@ -889,7 +964,7 @@ exports.proposeTermination = async (req, res) => {
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadLease(connection, req, req.params.id);
+        const result = await loadLease(connection, req, req.params.id, tenantId);
         if (result.forbidden) {
             await connection.rollback();
             return fail(res, 403, 'Accès refusé. Ressource hors de votre arrondissement.');
@@ -905,24 +980,24 @@ exports.proposeTermination = async (req, res) => {
         }
         const [existing] = await connection.query(
             `SELECT id FROM agent_propositions_resiliation
-             WHERE bail_id = ? AND statut = 'EN_ATTENTE' LIMIT 1`,
-            [bail.id]
+             WHERE bail_id = ? AND tenant_id = ? AND statut = 'EN_ATTENTE' LIMIT 1`,
+            [bail.id, tenantId]
         );
         if (existing.length) {
             await connection.rollback();
             return fail(res, 409, 'Une proposition de résiliation est déjà en attente pour ce bail.');
         }
         const [inserted] = await connection.query(
-            `INSERT INTO agent_propositions_resiliation (bail_id, agent_id, motif)
-             VALUES (?, ?, ?)`,
-            [bail.id, req.user.id, motif]
+            `INSERT INTO agent_propositions_resiliation (tenant_id, bail_id, agent_id, motif)
+             VALUES (?, ?, ?, ?)`,
+            [tenantId, bail.id, req.user.id, motif]
         );
-        await notifyUsers(connection, req, await superAdminIds(connection), {
+        await notifyUsers(connection, req, await superAdminIds(connection, tenantId), {
             title: `Proposition de résiliation — ${bail.reference_bail || `BAIL-${bail.id}`}`,
             body: 'Un agent municipal a soumis une proposition de résiliation à examiner.',
             relatedType: 'PROPOSITION_RESILIATION',
             relatedId: inserted.insertId
-        });
+        }, tenantId);
         await recordAgentAction(connection, req, {
             action: 'PROPOSITION_RESILIATION_CREE',
             entityType: 'BAIL',
@@ -942,7 +1017,13 @@ exports.proposeTermination = async (req, res) => {
 };
 
 exports.createLocalProposal = async (req, res) => {
+    const tenantId = resolveTenantId(req);
     const files = req.files || [];
+    if (!tenantId) {
+        removeUploadedFiles(files);
+        return fail(res, 403, 'Commune non vérifiée.');
+    }
+
     const changes = req.body.changements;
     let parsed;
     try {
@@ -985,7 +1066,7 @@ exports.createLocalProposal = async (req, res) => {
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadLocal(connection, req, req.params.localId);
+        const result = await loadLocal(connection, req, req.params.localId, tenantId);
         if (result.forbidden) {
             await connection.rollback();
             removeUploadedFiles(files);
@@ -997,18 +1078,18 @@ exports.createLocalProposal = async (req, res) => {
             return fail(res, 404, result.error);
         }
         const [inserted] = await connection.query(
-            `INSERT INTO agent_propositions_locaux (local_id, agent_id, changements)
-             VALUES (?, ?, ?)`,
-            [result.local.id, req.user.id, JSON.stringify(parsed)]
+            `INSERT INTO agent_propositions_locaux (tenant_id, local_id, agent_id, changements)
+             VALUES (?, ?, ?, ?)`,
+            [tenantId, result.local.id, req.user.id, JSON.stringify(parsed)]
         );
         const documentIds = await saveDocuments(
-            connection, files, { localId: result.local.id, localProposalId: inserted.insertId }, req.user.id
+            connection, files, { localId: result.local.id, localProposalId: inserted.insertId }, req.user.id, tenantId
         );
         if (documentIds.length) {
             parsed.photo_document_ids = documentIds;
             await connection.query(
-                'UPDATE agent_propositions_locaux SET changements = ? WHERE id = ?',
-                [JSON.stringify(parsed), inserted.insertId]
+                'UPDATE agent_propositions_locaux SET changements = ? WHERE id = ? AND tenant_id = ?',
+                [JSON.stringify(parsed), inserted.insertId, tenantId]
             );
         }
         await recordAgentAction(connection, req, {
@@ -1032,6 +1113,9 @@ exports.createLocalProposal = async (req, res) => {
 };
 
 exports.setMaintenance = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     const action = String(req.body.action || '').toUpperCase();
     const nextStatus = action === 'DEMARRER' ? 'MAINTENANCE'
         : action === 'TERMINER' ? 'DISPONIBLE' : null;
@@ -1041,7 +1125,7 @@ exports.setMaintenance = async (req, res) => {
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadLocal(connection, req, req.params.localId);
+        const result = await loadLocal(connection, req, req.params.localId, tenantId);
         if (result.forbidden) {
             await connection.rollback();
             return fail(res, 403, 'Accès refusé. Ressource hors de votre arrondissement.');
@@ -1073,6 +1157,9 @@ exports.setMaintenance = async (req, res) => {
 };
 
 exports.reviewTerminationProposal = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     const decision = String(req.body.decision || '').toUpperCase();
     const motif = String(req.body.motif || '').trim();
     const nextStatus = decision === 'APPROUVER' ? 'APPROUVEE'
@@ -1088,10 +1175,10 @@ exports.reviewTerminationProposal = async (req, res) => {
             `SELECT p.*, b.local_id, b.commercant_id, b.reference_bail, b.statut AS bail_statut,
                     b.signature_admin, b.signature_commercant, l.arrondissement_id, l.nom AS local_nom
              FROM agent_propositions_resiliation p
-             JOIN baux b ON b.id = p.bail_id
-             JOIN locaux_municipaux l ON l.id = b.local_id
-             WHERE p.id = ? FOR UPDATE`,
-            [req.params.id]
+             JOIN baux b ON b.id = p.bail_id AND b.tenant_id = p.tenant_id
+             JOIN locaux_municipaux l ON l.id = b.local_id AND l.tenant_id = b.tenant_id
+             WHERE p.id = ? AND p.tenant_id = ? FOR UPDATE`,
+            [req.params.id, tenantId]
         );
         const proposal = rows[0];
         if (!proposal) {
@@ -1117,12 +1204,12 @@ exports.reviewTerminationProposal = async (req, res) => {
                 recipientId: proposal.commercant_id,
                 bailId: proposal.bail_id,
                 title: `Résiliation du bail — ${proposal.reference_bail || `BAIL-${proposal.bail_id}`}`,
-                body: `Le Super-Admin a accepté la proposition de résiliation.\n\nMotif :\n${proposal.motif}`,
+                body: `L’administrateur municipal a accepté la proposition de résiliation.\n\nMotif :\n${proposal.motif}`,
                 type: 'MESSAGE'
-            });
+            }, tenantId);
             const [otherLeases] = await connection.query(
-                `SELECT id FROM baux WHERE local_id = ? AND statut IN ('ACTIF', 'EN_ATTENTE') LIMIT 1`,
-                [proposal.local_id]
+                `SELECT id FROM baux WHERE local_id = ? AND tenant_id = ? AND statut IN ('ACTIF', 'EN_ATTENTE') LIMIT 1`,
+                [proposal.local_id, tenantId]
             );
             if (!otherLeases.length) {
                 await transitionLocalStatus(connection, proposal.local_id, 'DISPONIBLE');
@@ -1147,6 +1234,9 @@ exports.reviewTerminationProposal = async (req, res) => {
 };
 
 exports.reviewLocalProposal = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     const decision = String(req.body.decision || '').toUpperCase();
     const motif = String(req.body.motif || '').trim();
     const nextStatus = decision === 'APPROUVER' ? 'APPROUVEE'
@@ -1164,9 +1254,9 @@ exports.reviewLocalProposal = async (req, res) => {
                     l.largeur AS current_largeur, l.superficie AS current_superficie,
                     l.photos_json AS current_photos_json
              FROM agent_propositions_locaux p
-             JOIN locaux_municipaux l ON l.id = p.local_id
-             WHERE p.id = ? FOR UPDATE`,
-            [req.params.id]
+             JOIN locaux_municipaux l ON l.id = p.local_id AND l.tenant_id = p.tenant_id
+             WHERE p.id = ? AND p.tenant_id = ? FOR UPDATE`,
+            [req.params.id, tenantId]
         );
         const proposal = rows[0];
         if (!proposal) {
@@ -1190,20 +1280,25 @@ exports.reviewLocalProposal = async (req, res) => {
             if (Array.isArray(changes.photo_document_ids) && changes.photo_document_ids.length) {
                 const [documents] = await connection.query(
                     `SELECT id, stored_name FROM agent_case_documents
-                     WHERE local_proposition_id = ? AND id IN (${changes.photo_document_ids.map(() => '?').join(',')})`,
-                    [proposal.id, ...changes.photo_document_ids]
+                     WHERE local_proposition_id = ? AND tenant_id = ? AND id IN (${changes.photo_document_ids.map(() => '?').join(',')})`,
+                    [proposal.id, tenantId, ...changes.photo_document_ids]
                 );
                 if (documents.length !== changes.photo_document_ids.length) {
                     throw new Error('Une ou plusieurs photos de la proposition sont introuvables.');
                 }
                 const currentPhotos = proposal.current_photos_json ? JSON.parse(proposal.current_photos_json) : [];
                 if (!Array.isArray(currentPhotos)) throw new Error('La galerie actuelle du local est invalide.');
+                const baseDir = path.resolve(PRIVATE_UPLOADS_DIR);
+                const pubDir = path.resolve(PUBLIC_UPLOADS_DIR);
                 const newPhotos = [];
                 for (const document of documents) {
                     const extension = path.extname(document.stored_name).toLowerCase();
                     const publicName = `local-${proposal.local_id}-${crypto.randomBytes(10).toString('hex')}${extension}`;
-                    const privatePath = path.join(PRIVATE_UPLOADS_DIR, path.basename(document.stored_name));
-                    const publicPath = path.join(PUBLIC_UPLOADS_DIR, publicName);
+                    const privatePath = path.resolve(baseDir, path.basename(document.stored_name));
+                    const publicPath = path.resolve(pubDir, publicName);
+                    if (!privatePath.startsWith(`${baseDir}${path.sep}`)) {
+                        throw new Error('Chemin de document invalide.');
+                    }
                     fs.copyFileSync(privatePath, publicPath);
                     publishedFiles.push(publicPath);
                     newPhotos.push(`/uploads/${publicName}`);
@@ -1212,9 +1307,9 @@ exports.reviewLocalProposal = async (req, res) => {
                 values.push(JSON.stringify([...currentPhotos, ...newPhotos]));
             }
             if (updates.length) {
-                values.push(proposal.local_id);
+                values.push(proposal.local_id, tenantId);
                 await connection.query(
-                    `UPDATE locaux_municipaux SET ${updates.join(', ')} WHERE id = ?`,
+                    `UPDATE locaux_municipaux SET ${updates.join(', ')} WHERE id = ? AND tenant_id = ?`,
                     values
                 );
             }
@@ -1245,6 +1340,9 @@ exports.reviewLocalProposal = async (req, res) => {
 };
 
 exports.sendNotice = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     const template = AGENT_NOTICES[String(req.body.modele || '').toUpperCase()];
     const merchantId = Number(req.body.commercant_id);
     const localId = Number(req.body.local_id);
@@ -1255,7 +1353,7 @@ exports.sendNotice = async (req, res) => {
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        const result = await loadLocal(connection, req, localId);
+        const result = await loadLocal(connection, req, localId, tenantId);
         if (result.forbidden) {
             await connection.rollback();
             return fail(res, 403, 'Accès refusé. Ressource hors de votre arrondissement.');
@@ -1265,12 +1363,13 @@ exports.sendNotice = async (req, res) => {
             return fail(res, 404, result.error);
         }
         const [merchants] = await connection.query(
-            `SELECT e.id, e.nom, e.prenom
-             FROM entites e
-             WHERE e.id = ? AND e.archived_at IS NULL
-               AND (SELECT COUNT(*) FROM baux b WHERE b.commercant_id = e.id AND b.local_id = ?) +
-                   (SELECT COUNT(*) FROM demandes_locaux d WHERE d.commercant_id = e.id AND d.local_id = ?) > 0`,
-            [merchantId, localId, localId]
+            `SELECT u.id, u.nom, u.prenom
+             FROM users u
+             INNER JOIN tenant_memberships tm ON tm.user_id = u.id
+             WHERE u.id = ? AND tm.tenant_id = ? AND tm.statut = 'ACTIVE' AND u.statut = 'ACTIVE'
+               AND (SELECT COUNT(*) FROM baux b WHERE b.commercant_id = u.id AND b.local_id = ? AND b.tenant_id = ?) +
+                   (SELECT COUNT(*) FROM demandes_locaux d WHERE d.commercant_id = u.id AND d.local_id = ? AND d.tenant_id = ?) > 0`,
+            [merchantId, tenantId, localId, tenantId, localId, tenantId]
         );
         if (!merchants.length) {
             await connection.rollback();
@@ -1282,7 +1381,7 @@ exports.sendNotice = async (req, res) => {
             title: template.title,
             body: `${template.body}\n\nLocal : ${result.local.nom}.`,
             type: 'MESSAGE'
-        });
+        }, tenantId);
         await recordAgentAction(connection, req, {
             action: 'AVIS_MODELE_ENVOYE',
             entityType: 'LOCAL',
@@ -1302,33 +1401,36 @@ exports.sendNotice = async (req, res) => {
 };
 
 exports.getLocalDossier = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     try {
         const connection = await db.getConnection();
         try {
-            const result = await loadLocal(connection, req, req.params.localId);
+            const result = await loadLocal(connection, req, req.params.localId, tenantId);
             if (result.forbidden) return fail(res, 403, 'Accès refusé. Ressource hors de votre arrondissement.');
             if (result.error) return fail(res, 404, result.error);
             const localId = result.local.id;
             const [etats] = await connection.query(
                 `SELECT id, bail_id, agent_id, type, commentaires, created_at
-                 FROM agent_etats_lieux WHERE local_id = ? ORDER BY created_at DESC`,
-                [localId]
+                 FROM agent_etats_lieux WHERE local_id = ? AND tenant_id = ? ORDER BY created_at DESC`,
+                [localId, tenantId]
             );
             const [signalements] = await connection.query(
                 `SELECT id, agent_id, type, description, created_at
-                 FROM agent_signalements_locaux WHERE local_id = ? ORDER BY created_at DESC`,
-                [localId]
+                 FROM agent_signalements_locaux WHERE local_id = ? AND tenant_id = ? ORDER BY created_at DESC`,
+                [localId, tenantId]
             );
             const [propositions] = await connection.query(
                 `SELECT id, agent_id, changements, statut, decision_motif, created_at, decided_at
-                 FROM agent_propositions_locaux WHERE local_id = ? ORDER BY created_at DESC`,
-                [localId]
+                 FROM agent_propositions_locaux WHERE local_id = ? AND tenant_id = ? ORDER BY created_at DESC`,
+                [localId, tenantId]
             );
             const [documents] = await connection.query(
                 `SELECT id, demande_local_id, bail_id, etat_lieux_id, local_proposition_id,
                         original_name, mime_type, size_bytes, verification_status, created_at
-                 FROM agent_case_documents WHERE local_id = ? ORDER BY created_at DESC`,
-                [localId]
+                 FROM agent_case_documents WHERE local_id = ? AND tenant_id = ? ORDER BY created_at DESC`,
+                [localId, tenantId]
             );
             res.status(200).json({
                 success: true,
@@ -1344,23 +1446,25 @@ exports.getLocalDossier = async (req, res) => {
 };
 
 exports.getProposals = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     try {
         const agentFilters = isAgent(req)
             ? ' AND l.arrondissement_id = ? AND p.agent_id = ?' : '';
         const agentParams = isAgent(req)
-            ? [req.user.arrondissement_id, req.user.id] : [];
+            ? [tenantId, req.user.arrondissement_id, req.user.id] : [tenantId];
         const [termination] = await db.query(
             `SELECT p.id, p.bail_id, p.agent_id, p.motif, p.statut, p.decision_motif, p.created_at,
                     b.reference_bail, b.local_id, l.nom AS local_nom, l.arrondissement_id,
                     a.nom AS arrondissement_nom, e.nom AS agent_nom, e.prenom AS agent_prenom
              FROM agent_propositions_resiliation p
-             JOIN baux b ON b.id = p.bail_id
-             JOIN locaux_municipaux l ON l.id = b.local_id
+             JOIN baux b ON b.id = p.bail_id AND b.tenant_id = p.tenant_id
+             JOIN locaux_municipaux l ON l.id = b.local_id AND l.tenant_id = b.tenant_id
              JOIN arrondissements a ON a.id = l.arrondissement_id
-             JOIN entites e ON e.id = p.agent_id
-             WHERE p.statut = 'EN_ATTENTE'${agentFilters}
-             ORDER BY p.created_at ASC`
-            ,
+             JOIN users e ON e.id = p.agent_id
+             WHERE p.tenant_id = ? AND p.statut = 'EN_ATTENTE'${agentFilters}
+             ORDER BY p.created_at ASC`,
             agentParams
         );
         const [locals] = await db.query(
@@ -1368,12 +1472,11 @@ exports.getProposals = async (req, res) => {
                     l.nom AS local_nom, l.arrondissement_id, a.nom AS arrondissement_nom,
                     e.nom AS agent_nom, e.prenom AS agent_prenom
              FROM agent_propositions_locaux p
-             JOIN locaux_municipaux l ON l.id = p.local_id
+             JOIN locaux_municipaux l ON l.id = p.local_id AND l.tenant_id = p.tenant_id
              JOIN arrondissements a ON a.id = l.arrondissement_id
-             JOIN entites e ON e.id = p.agent_id
-             WHERE p.statut = 'EN_ATTENTE'${agentFilters}
-             ORDER BY p.created_at ASC`
-            ,
+             JOIN users e ON e.id = p.agent_id
+             WHERE p.tenant_id = ? AND p.statut = 'EN_ATTENTE'${agentFilters}
+             ORDER BY p.created_at ASC`,
             agentParams
         );
         res.status(200).json({
@@ -1387,6 +1490,9 @@ exports.getProposals = async (req, res) => {
 };
 
 exports.exportReport = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     try {
         const [rows] = await db.query(
             `SELECT 'BAIL' AS type, b.reference_bail AS reference, l.nom AS local_nom,
@@ -1394,19 +1500,19 @@ exports.exportReport = async (req, res) => {
                     DATE_FORMAT(b.date_debut, '%Y-%m-%d') AS date_debut,
                     DATE_FORMAT(b.date_fin, '%Y-%m-%d') AS date_fin, b.loyer_mensuel
              FROM baux b
-             JOIN locaux_municipaux l ON l.id = b.local_id
-             JOIN entites e ON e.id = b.commercant_id
-             WHERE l.arrondissement_id = ?
+             JOIN locaux_municipaux l ON l.id = b.local_id AND l.tenant_id = b.tenant_id
+             JOIN users e ON e.id = b.commercant_id
+             WHERE b.tenant_id = ? AND l.arrondissement_id = ?
              UNION ALL
              SELECT 'DEMANDE', CONCAT('DEMANDE-', d.id), l.nom,
                     CONCAT_WS(' ', e.prenom, e.nom), d.statut,
                     DATE_FORMAT(d.created_at, '%Y-%m-%d'), NULL, NULL
              FROM demandes_locaux d
-             JOIN locaux_municipaux l ON l.id = d.local_id
-             JOIN entites e ON e.id = d.commercant_id
-             WHERE l.arrondissement_id = ?
+             JOIN locaux_municipaux l ON l.id = d.local_id AND l.tenant_id = d.tenant_id
+             JOIN users e ON e.id = d.commercant_id
+             WHERE d.tenant_id = ? AND l.arrondissement_id = ?
              ORDER BY type, reference`,
-            [req.user.arrondissement_id, req.user.arrondissement_id]
+            [tenantId, req.user.arrondissement_id, tenantId, req.user.arrondissement_id]
         );
         const columns = ['type', 'reference', 'local', 'commercant', 'statut', 'date_debut_ou_demande', 'date_fin', 'loyer_mensuel'];
         const csv = [
@@ -1426,19 +1532,22 @@ exports.exportReport = async (req, res) => {
 };
 
 exports.getAuditLog = async (req, res) => {
+    const tenantId = resolveTenantId(req);
+    if (!tenantId) return fail(res, 403, 'Commune non vérifiée.');
+
     try {
         const agentOnly = isAgent(req);
-        const params = [];
-        let where = '';
+        const params = [tenantId];
+        let where = 'WHERE a.tenant_id = ?';
         if (agentOnly) {
-            where = 'WHERE a.arrondissement_id = ?';
+            where += ' AND a.arrondissement_id = ?';
             params.push(req.user.arrondissement_id);
         }
         const [rows] = await db.query(
             `SELECT a.id, a.agent_id, a.arrondissement_id, a.action, a.entity_type, a.entity_id,
                     a.before_data, a.after_data, a.created_at, e.nom, e.prenom, r.nom AS arrondissement_nom
              FROM municipal_agent_audit_log a
-             JOIN entites e ON e.id = a.agent_id
+             JOIN users e ON e.id = a.agent_id
              JOIN arrondissements r ON r.id = a.arrondissement_id
              ${where}
              ORDER BY a.created_at DESC LIMIT 500`,

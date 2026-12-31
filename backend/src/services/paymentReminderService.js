@@ -10,7 +10,7 @@ async function runPaymentReminderCheck() {
                 e.nom AS commercant_nom, e.prenom AS commercant_prenom,
                 e.email AS commercant_email, l.nom AS local_nom
          FROM avis_echeance f
-         JOIN entites e ON e.id = f.commercant_id
+         JOIN users e ON e.id = f.commercant_id
          JOIN baux b ON b.id = f.bail_id
          LEFT JOIN locaux_municipaux l ON l.id = b.local_id
          WHERE f.statut = 'EN_ATTENTE'
