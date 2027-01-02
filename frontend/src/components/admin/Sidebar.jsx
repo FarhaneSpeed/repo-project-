@@ -1,3 +1,4 @@
+import communeName from '../../services/commune';
 import { LayoutDashboard, Map, FileText, Users, LogOut, Building2, Mail, ClipboardCheck, CreditCard } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, onLogout, user, width = 260, unreadMessagesCount = 0 }) {
@@ -28,7 +29,7 @@ export default function Sidebar({ activeTab, setActiveTab, onLogout, user, width
           </div>
           {showLabels && (
             <div className="overflow-hidden min-w-0">
-              <h1 className="text-base font-bold text-white tracking-wide truncate">Mairie de Libreville</h1>
+              <h1 className="text-base font-bold text-white tracking-wide truncate">Mairie de {communeName()}</h1>
               <p className="text-xs text-slate-400 truncate">Locaux Municipaux</p>
             </div>
           )}

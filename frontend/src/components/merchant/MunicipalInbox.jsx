@@ -1,3 +1,4 @@
+import communeName from '../../services/commune';
 import { useCallback, useEffect, useState } from 'react';
 import { BellRing, Download, FileText, Mail, RefreshCw } from 'lucide-react';
 import { apiFetch } from '../../services/api';
@@ -95,7 +96,7 @@ export default function MunicipalInbox({ onOpenDocuments, onUnreadCountChange })
       <header className="flex items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold tracking-tight text-white">Messagerie & Notifications</h2>
-          <p className="mt-1 text-sm text-slate-400">Communications officielles de la Mairie de Libreville.</p>
+          <p className="mt-1 text-sm text-slate-400">Communications officielles de la Mairie de {communeName()}.</p>
         </div>
         <button
           type="button"

@@ -1,0 +1,21 @@
+-- Fin de transition : toute ecriture doit maintenant indiquer sa commune.
+ALTER TABLE arrondissements ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE locaux_municipaux ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE demandes_locaux ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE baux ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE contrats_types ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE avis_instruction ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE demande_notes_internes ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE avis_echeance ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE paiements_en_ligne ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE bail_expiry_alerts ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE municipal_messages ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE municipal_message_recipients ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE municipal_message_attachments ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE agent_case_documents ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE agent_etats_lieux ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE agent_notifications ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE agent_propositions_locaux ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE agent_propositions_resiliation ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE agent_signalements_locaux ALTER COLUMN tenant_id DROP DEFAULT;
+ALTER TABLE municipal_agent_audit_log ALTER COLUMN tenant_id DROP DEFAULT;

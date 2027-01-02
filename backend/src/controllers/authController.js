@@ -41,7 +41,7 @@ async function touchPresence(userId, isOnline) {
 }
 
 async function fetchUserProfile(userId, tenantId) {
-    const params = [userId];
+    const params = [];
     let tenantFilter = '';
     if (tenantId) {
         tenantFilter = ' AND m.tenant_id = ?';
@@ -90,7 +90,6 @@ exports.register = async (req, res) => {
             telephone,
             adresse,
             arrondissement_id,
-            tenant_id,
             tenant_slug
         } = req.body;
 
@@ -109,31 +108,24 @@ exports.register = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Cet email est déjà utilisé.' });
         }
 
-        let resolvedTenantId = tenant_id ? Number(tenant_id) : null;
-        const resolvedArrondissementId = arrondissement_id ? Number(arrondissement_id) : 1;
-
-        if (!resolvedTenantId && tenant_slug) {
-            const [tenants] = await connection.query(
-                "SELECT id FROM communes WHERE slug = ? AND statut = 'ACTIVE' LIMIT 1",
-                [String(tenant_slug).trim()]
-            );
-            resolvedTenantId = tenants[0]?.id || null;
+        // La commune vient de l'arrondissement choisi, jamais d'un identifiant envoyé par le client.
+        let resolvedArrondissementId = arrondissement_id ? Number(arrondissement_id) : null;
+        const slug = tenant_slug ? String(tenant_slug).trim() : 'libreville';
+        const [targets] = await connection.query(
+            resolvedArrondissementId
+                ? `SELECT a.id, a.tenant_id, c.slug FROM arrondissements a
+                   JOIN communes c ON c.id = a.tenant_id AND c.statut = 'ACTIVE'
+                   WHERE a.id = ? LIMIT 1`
+                : `SELECT a.id, a.tenant_id, c.slug FROM arrondissements a
+                   JOIN communes c ON c.id = a.tenant_id AND c.statut = 'ACTIVE'
+                   WHERE c.slug = ? ORDER BY a.id LIMIT 1`,
+            [resolvedArrondissementId || slug]
+        );
+        if (!targets.length || (tenant_slug && targets[0].slug !== slug)) {
+            return res.status(400).json({ success: false, message: 'Arrondissement invalide pour cette commune.' });
         }
-
-        if (!resolvedTenantId) {
-            const [arrRows] = await connection.query(
-                'SELECT tenant_id FROM arrondissements WHERE id = ? LIMIT 1',
-                [resolvedArrondissementId]
-            );
-            resolvedTenantId = arrRows[0]?.tenant_id || null;
-        }
-
-        if (!resolvedTenantId) {
-            const [defaultTenant] = await connection.query(
-                "SELECT id FROM communes WHERE statut = 'ACTIVE' ORDER BY id ASC LIMIT 1"
-            );
-            resolvedTenantId = defaultTenant[0]?.id || 1;
-        }
+        resolvedArrondissementId = targets[0].id;
+        const resolvedTenantId = targets[0].tenant_id;
 
         const salt = await bcrypt.genSalt(10);
         const passwordHash = await bcrypt.hash(userPassword, salt);

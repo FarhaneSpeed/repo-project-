@@ -1,3 +1,4 @@
+import communeName from '../../services/commune';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Store, LogOut, FileText, Bell, ChevronLeft, ChevronRight, Phone,
@@ -900,7 +901,7 @@ export default function CommercantDashboard({ user: initialUser, onLogout }) {
             {isSidebarOpen && (
               <div className="truncate">
                 <h1 className="text-sm font-bold text-white tracking-wide truncate">PORTAIL COMMERÇANT</h1>
-                <p className="text-[11px] text-slate-400 truncate">Mairie de Libreville</p>
+                <p className="text-[11px] text-slate-400 truncate">Mairie de {communeName()}</p>
               </div>
             )}
           </div>

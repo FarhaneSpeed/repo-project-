@@ -60,6 +60,12 @@ async function resolveArrondissementInTenant(executor, arrondissementId, tenantI
     return rows[0]?.id || null;
 }
 
+async function changesSharedEmail(executor, userId, tenantId, email) {
+    if (!(await hasOtherActiveMemberships(executor, userId, tenantId))) return false;
+    const [rows] = await executor.query('SELECT email FROM users WHERE id = ?', [userId]);
+    return String(rows[0]?.email || '').toLowerCase() !== email;
+}
+
 async function hasOtherActiveMemberships(executor, userId, excludeTenantId) {
     const [rows] = await executor.query(
         `SELECT id FROM tenant_memberships
@@ -89,8 +95,9 @@ exports.getAllUsers = async (req, res) => {
                    (SELECT COUNT(*) FROM baux b WHERE b.commercant_id = u.id) AS lease_count,
                    (SELECT COUNT(*) FROM baux b WHERE b.commercant_id = u.id AND b.statut IN ('ACTIF', 'EN_ATTENTE')) AS open_lease_count,
                    (SELECT COUNT(*) FROM baux b WHERE b.commercant_id = u.id AND b.statut IN ('RESILIE', 'EXPIRE')) AS closed_lease_count,
-                   0 AS is_online,
-                   NULL AS last_seen
+                   CASE WHEN u.is_online = 1 AND u.last_seen >= (NOW() - INTERVAL 5 MINUTE)
+                        THEN 1 ELSE 0 END AS is_online,
+                   u.last_seen
             FROM tenant_memberships m
             JOIN users u ON u.id = m.user_id
             LEFT JOIN arrondissements a ON m.arrondissement_id = a.id
@@ -365,6 +372,11 @@ exports.updateMunicipalAgent = async (req, res) => {
             return res.status(409).json({ success: false, message: 'Cet email est déjà utilisé.' });
         }
 
+        if (await changesSharedEmail(connection, agentId, tenantId, email)) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "Ce compte sert aussi dans une autre commune : son email ne peut pas être modifié ici." });
+        }
+
         await connection.query(
             `UPDATE users
              SET nom = ?, prenom = ?, email = ?, telephone = ?, adresse = ?
@@ -486,7 +498,7 @@ exports.updateUser = async (req, res) => {
     const userId = Number(req.params.id);
     const connection = await db.getConnection();
     try {
-        const { nom, prenom, email, type_entite, telephone, adresse, arrondissement_id } = req.body;
+        const { nom, prenom, email, telephone, adresse, arrondissement_id } = req.body;
         const normalizedEmail = String(email || '').trim().toLowerCase();
         const arrId = arrondissement_id ? Number(arrondissement_id) : null;
 
@@ -500,12 +512,17 @@ exports.updateUser = async (req, res) => {
         await connection.beginTransaction();
 
         const [memberships] = await connection.query(
-            'SELECT id, role FROM tenant_memberships WHERE user_id = ? AND tenant_id = ? FOR UPDATE',
+            'SELECT id, arrondissement_id FROM tenant_memberships WHERE user_id = ? AND tenant_id = ? FOR UPDATE',
             [userId, tenantId]
         );
         if (memberships.length === 0) {
             await connection.rollback();
             return res.status(404).json({ success: false, message: 'Utilisateur non trouvé.' });
+        }
+
+        if (await changesSharedEmail(connection, userId, tenantId, normalizedEmail)) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "Ce compte sert aussi dans une autre commune : son email ne peut pas être modifié ici." });
         }
 
         await connection.query(
@@ -515,10 +532,10 @@ exports.updateUser = async (req, res) => {
             [nom, prenom, normalizedEmail, telephone || null, adresse || null, userId]
         );
 
-        const nextRole = type_entite ? toDbRole(type_entite) : memberships[0].role;
+        // Le rôle ne se change pas depuis ce formulaire.
         await connection.query(
-            'UPDATE tenant_memberships SET role = ?, arrondissement_id = ? WHERE id = ?',
-            [nextRole, arrId, memberships[0].id]
+            'UPDATE tenant_memberships SET arrondissement_id = ? WHERE id = ?',
+            [arrId || memberships[0].arrondissement_id, memberships[0].id]
         );
 
         await connection.commit();
@@ -908,7 +925,7 @@ exports.permanentlyDeleteArchivedMerchant = async (req, res) => {
         await connection.beginTransaction();
 
         const [rows] = await connection.query(
-            `SELECT u.id, u.profile_photo_url, m.id AS membership_id, m.role, m.statut AS membership_statut
+            `SELECT u.id, u.profile_photo_url, u.logo_url, u.photo_url, m.id AS membership_id, m.role, m.statut AS membership_statut
              FROM tenant_memberships m
              JOIN users u ON u.id = m.user_id
              WHERE u.id = ? AND m.tenant_id = ?
@@ -948,7 +965,6 @@ exports.permanentlyDeleteArchivedMerchant = async (req, res) => {
             [userId]
         );
         publicFiles = [
-            rows[0].profile_photo_url,
             ...dossierFiles.flatMap((file) => [file.contrat_pdf_path, file.quittance_pdf_path])
         ].filter(Boolean);
 
@@ -1020,6 +1036,14 @@ exports.permanentlyDeleteArchivedMerchant = async (req, res) => {
 
         const [remaining] = await connection.query('SELECT id FROM tenant_memberships WHERE user_id = ? LIMIT 1', [userId]);
         if (remaining.length === 0) {
+            let gallery = [];
+            try {
+                const parsed = JSON.parse(rows[0].photo_url || '[]');
+                gallery = Array.isArray(parsed) ? parsed : [rows[0].photo_url];
+            } catch {
+                gallery = [rows[0].photo_url];
+            }
+            publicFiles.push(...[rows[0].profile_photo_url, rows[0].logo_url, ...gallery].filter(Boolean));
             const [result] = await connection.query('DELETE FROM users WHERE id = ?', [userId]);
             if (result.affectedRows === 0) {
                 await connection.rollback();

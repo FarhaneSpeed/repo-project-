@@ -48,7 +48,8 @@ exports.getDashboardData = async (req, res) => {
     try {
         const userId = req.user.id;
         const [users] = await db.query(
-            `SELECT id, nom, prenom, email, telephone, profile_photo_url, arrondissement_id
+            `SELECT id, nom, prenom, email, telephone, nom_commercial, horaires, description,
+                    logo_url, photo_url, profile_photo_url
              FROM users
              WHERE id = ?`,
             [userId]
@@ -57,6 +58,7 @@ exports.getDashboardData = async (req, res) => {
         if (users.length === 0) {
             return res.status(404).json({ success: false, message: 'Profil introuvable.' });
         }
+        Object.assign(users[0], { type_entite: 'COMMERCANT', arrondissement_id: req.user.arrondissement_id });
 
         const [bauxActifs] = await db.query(
             `SELECT b.*,
@@ -72,7 +74,7 @@ exports.getDashboardData = async (req, res) => {
                     e.prenom AS commercant_prenom,
                     e.email AS commercant_email,
                     e.telephone AS commercant_telephone,
-                    NULL AS commercant_enseigne,
+                    e.nom_commercial AS commercant_enseigne,
                     admin_signer.nom AS admin_signature_nom,
                     admin_signer.prenom AS admin_signature_prenom
              FROM baux b
@@ -290,7 +292,7 @@ exports.getDemandesLocaux = async (req, res) => {
             `SELECT d.id, d.commercant_id, d.local_id, d.activite, d.categorie_activite, d.motivation,
                     d.statut, d.motif_decision, d.created_at, d.decided_at,
                     e.nom AS commercant_nom, e.prenom AS commercant_prenom,
-                    e.email AS commercant_email, NULL AS commercant_enseigne,
+                    e.email AS commercant_email, e.nom_commercial AS commercant_enseigne,
                     l.nom AS local_nom, l.type_local, l.statut AS local_statut,
                     l.arrondissement_id, a.nom AS arrondissement_nom,
                     b.id AS bail_id
@@ -395,6 +397,7 @@ exports.updateProfilPublic = async (req, res) => {
         const body = req.body || {};
 
         const telephone = body.telephone || '';
+        const nom_commercial = body.nom_commercial || '';
         const horaires = body.horaires || '';
         const description = body.description || '';
 
@@ -406,7 +409,7 @@ exports.updateProfilPublic = async (req, res) => {
             : (req.files?.photos || []);
 
         const [existingRows] = await db.query(
-            'SELECT profile_photo_url FROM users WHERE id = ?',
+            'SELECT logo_url, photo_url FROM users WHERE id = ?',
             [userId]
         );
         const currentRow = existingRows[0] || {};
@@ -430,7 +433,9 @@ exports.updateProfilPublic = async (req, res) => {
         if (Object.prototype.hasOwnProperty.call(body, 'photos_existantes')) {
             keptPhotos = parseExistingPhotos(body.photos_existantes)
                 .map((p) => String(p).replace(/\\/g, '/').replace(/^"+|"+$/g, '').trim())
-                .filter(Boolean);
+                .filter(Boolean)
+                // Un commerçant ne peut conserver que ses propres photos.
+                .filter((p) => previousPhotos.includes(p));
         }
 
         const newPhotoUrls = galleryFiles.map((file) => `/uploads/${file.filename}`.replace(/\\/g, '/'));
@@ -446,9 +451,9 @@ exports.updateProfilPublic = async (req, res) => {
 
         await db.query(
             `UPDATE users
-             SET telephone = ?, profile_photo_url = ?
+             SET telephone = ?, nom_commercial = ?, horaires = ?, description = ?, logo_url = ?, photo_url = ?
              WHERE id = ?`,
-            [telephone,  horaires, description, finalLogoUrl, finalPhotoUrl, userId]
+            [telephone, nom_commercial, horaires, description, finalLogoUrl, finalPhotoUrl, userId]
         );
 
         res.status(200).json({

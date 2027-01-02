@@ -38,7 +38,7 @@ exports.getAllBaux = async (req, res) => {
                 e.prenom AS commercant_prenom,
                 e.email AS commercant_email,
                 e.telephone AS commercant_telephone,
-                NULL AS commercant_enseigne,
+                e.nom_commercial AS commercant_enseigne,
                 admin_signer.nom AS admin_signature_nom,
                 admin_signer.prenom AS admin_signature_prenom,
                 l.nom AS local_nom,

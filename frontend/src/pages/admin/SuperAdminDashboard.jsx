@@ -1,3 +1,4 @@
+import communeName from '../../services/commune';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Sidebar from '../../components/admin/Sidebar';
 import Header from '../../components/admin/Header';
@@ -199,7 +200,7 @@ export default function SuperAdminDashboard({ user, onLogout, onUserUpdated }) {
                 <div>
                   <h2 className="text-2xl font-bold tracking-tight text-white">Tableau de Bord Administratif</h2>
                   <p className="text-sm text-slate-400 mt-1">
-                    Suivi en temps réel des locaux municipaux et des baux commerciaux {selectedArrondissement === 'ALL' ? '(Commune de Libreville)' : `(Arrondissement n°${selectedArrondissement})`}.
+                    Suivi en temps réel des locaux municipaux et des baux commerciaux {selectedArrondissement === 'ALL' ? `(Commune de ${communeName()})` : `(Arrondissement n°${selectedArrondissement})`}.
                   </p>
                 </div>
               </div>

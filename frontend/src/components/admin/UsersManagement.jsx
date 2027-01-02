@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { UserPlus, Users, Mail, Phone, MapPin, Trash2, X, ArchiveRestore, Pencil } from 'lucide-react';
 import { apiFetch } from '../../services/api';
+import useArrondissements from '../../services/useArrondissements';
 import UserPresence from './UserPresence';
 
 const isMerchantUser = (targetUser) =>
@@ -11,6 +12,7 @@ const isMunicipalAgent = (targetUser) =>
   String(targetUser.role || '').toUpperCase() === 'AGENT_MUNICIPAL';
 
 export default function UsersManagement({ user, selectedArrondissement }) {
+  const arrondissements = useArrondissements();
   const [utilisateurs, setUtilisateurs] = useState([]);
   const [showCommercantModal, setShowCommercantModal] = useState(false);
   const [showAgentModal, setShowAgentModal] = useState(false);
@@ -29,7 +31,7 @@ export default function UsersManagement({ user, selectedArrondissement }) {
     email: '',
     telephone: '',
     password: '',
-    arrondissement_id: user?.arrondissement_id || '1',
+    arrondissement_id: user?.arrondissement_id || '',
     type_entite: 'COMMERCANT'
   });
   const [agentForm, setAgentForm] = useState({
@@ -39,7 +41,7 @@ export default function UsersManagement({ user, selectedArrondissement }) {
     telephone: '',
     adresse: '',
     mot_de_passe: '',
-    arrondissement_id: '1'
+    arrondissement_id: ''
   });
 
   const fetchUtilisateurs = async () => {
@@ -86,7 +88,7 @@ export default function UsersManagement({ user, selectedArrondissement }) {
           email: '',
           telephone: '',
           password: '',
-          arrondissement_id: user?.arrondissement_id || '1',
+          arrondissement_id: user?.arrondissement_id || '',
           type_entite: 'COMMERCANT'
         });
         fetchUtilisateurs();
@@ -109,7 +111,7 @@ export default function UsersManagement({ user, selectedArrondissement }) {
           telephone: targetAgent.telephone || '',
           adresse: targetAgent.adresse || '',
           mot_de_passe: '',
-          arrondissement_id: String(targetAgent.arrondissement_id || '1')
+          arrondissement_id: String(targetAgent.arrondissement_id || '')
         }
       : {
           nom: '',
@@ -118,7 +120,7 @@ export default function UsersManagement({ user, selectedArrondissement }) {
           telephone: '',
           adresse: '',
           mot_de_passe: '',
-          arrondissement_id: '1'
+          arrondissement_id: ''
         });
     setShowAgentModal(true);
   };
@@ -621,17 +623,15 @@ export default function UsersManagement({ user, selectedArrondissement }) {
                   <label htmlFor="com-arr" className="block text-xs text-slate-400 uppercase mb-1">Arrondissement</label>
                   <select
                     id="com-arr"
+                    required
                     disabled={!isSuperAdmin}
                     value={commercantForm.arrondissement_id}
                     onChange={(e) => setCommercantForm({ ...commercantForm, arrondissement_id: e.target.value })}
                     className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-white"
                   >
-                    <option value="1">1er Arrondissement</option>
-                    <option value="2">2e Arrondissement</option>
-                    <option value="3">3e Arrondissement</option>
-                    <option value="4">4e Arrondissement</option>
-                    <option value="5">5e Arrondissement</option>
-                    <option value="6">6e Arrondissement</option>
+                    {arrondissements.map((a) => (
+                      <option key={a.id} value={String(a.id)}>{a.nom}</option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -764,12 +764,9 @@ export default function UsersManagement({ user, selectedArrondissement }) {
                   onChange={(e) => setAgentForm({ ...agentForm, arrondissement_id: e.target.value })}
                   className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-white"
                 >
-                  <option value="1">1er Arrondissement</option>
-                  <option value="2">2e Arrondissement</option>
-                  <option value="3">3e Arrondissement</option>
-                  <option value="4">4e Arrondissement</option>
-                  <option value="5">5e Arrondissement</option>
-                  <option value="6">6e Arrondissement</option>
+                    {arrondissements.map((a) => (
+                      <option key={a.id} value={String(a.id)}>{a.nom}</option>
+                    ))}
                 </select>
               </div>
 
